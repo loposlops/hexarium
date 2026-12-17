@@ -1,0 +1,30 @@
+name: JIT test
+on:
+  push:
+    paths: ['jit-test/**', '.github/workflows/jit-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash jit-test/build.sh
+      - name: Open it in the simulator
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          id=$(xcrun simctl list devices available | grep -oE 'iPhone 16 \([0-9A-F-]{36}' | head -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" jit-test/out/sim/HexariumJIT.app
+          xcrun simctl launch "$id" io.github.loposlops.hexarium.jittest
+          sleep 15; xcrun simctl io "$id" screenshot jit-test/out/screen.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jit-test
+          path: |
+            jit-test/out/*.ipa
+            jit-test/out/screen.png

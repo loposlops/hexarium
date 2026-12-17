@@ -6,3 +6,4 @@ tests/bn_test
 *.dmg
 *.nand
 *.img3
+jit-test/out/

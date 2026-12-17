@@ -1,7 +1,7 @@
 name: Engine
 on:
   push:
-    paths-ignore: ['**.md', 'assets/**']
+    paths-ignore: ['**.md', 'assets/**', 'jit-test/**', '.github/workflows/jit-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,12 +10,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   engine:
-    # Either Mac can cross-compile for iPhone; Intel often has a shorter queue
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    # Intel Macs cross-compile for iPhone just as well and have a much shorter queue
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +26,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: result-${{ matrix.os }}
+          name: result
           path: |
             logs/
             work/qemu/build/qemu-system-arm*
