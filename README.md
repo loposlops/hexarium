@@ -34,7 +34,7 @@ flowchart LR
 
 - **CPU.** iOS 6 is 32-bit and modern iPhones cannot run 32-bit code, so the engine translates it on the fly.
 - **JIT.** Translation needs permission to run generated code. iOS only allows that while a debugger is attached, which is what StikDebug is for.
-- **Graphics.** The engine passes OpenGL ES calls on to the phone's real GPU.
+- **Graphics.** The engine passes the guest's OpenGL ES calls to ANGLE, which draws them on the phone's GPU through Metal.
 
 ## Building
 
@@ -61,6 +61,7 @@ Apple firmware is **not included and never will be**: it belongs to Apple. Pleas
 | [QEMU](https://www.qemu.org) | Fabrice Bellard and the QEMU team | the base of the engine | GPL-2.0 |
 | [UTM](https://github.com/utmapp/UTM) | UTM contributors | reference for building QEMU for iOS | Apache-2.0 |
 | [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) | libslirp contributors | networking | BSD-3-Clause |
+| [ANGLE](https://github.com/google/angle) | The ANGLE Project Authors | OpenGL ES on top of Metal | BSD-3-Clause |
 | [GLib](https://gitlab.gnome.org/GNOME/glib) | the GNOME Project | system library | LGPL-2.1-or-later |
 | [Pixman](https://www.pixman.org) | Pixman contributors | image handling | MIT |
 

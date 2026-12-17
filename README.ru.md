@@ -34,7 +34,7 @@ flowchart LR
 
 - **Процессор.** iOS 6 32-битная, а новые айфоны такой код не выполняют, поэтому движок переводит его на лету.
 - **JIT.** Для перевода нужно право запускать созданный на ходу код. iOS даёт его только при подключённом отладчике, для этого и нужен StikDebug.
-- **Графика.** Движок передаёт команды OpenGL ES настоящему графическому чипу.
+- **Графика.** Движок передаёт команды OpenGL ES библиотеке ANGLE, а она рисует их на графическом чипе через Metal.
 
 ## Сборка
 
@@ -61,6 +61,7 @@ bash build-engine.sh
 | [QEMU](https://www.qemu.org) | Fabrice Bellard и команда QEMU | основа движка | GPL-2.0 |
 | [UTM](https://github.com/utmapp/UTM) | участники UTM | пример сборки QEMU под iOS | Apache-2.0 |
 | [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) | участники libslirp | сеть | BSD-3-Clause |
+| [ANGLE](https://github.com/google/angle) | авторы ANGLE | OpenGL ES поверх Metal | BSD-3-Clause |
 | [GLib](https://gitlab.gnome.org/GNOME/glib) | проект GNOME | системная библиотека | LGPL-2.1-or-later |
 | [Pixman](https://www.pixman.org) | участники Pixman | работа с картинкой | MIT |
 
