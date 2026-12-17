@@ -1,0 +1,8 @@
+work/
+logs/
+tests/bn_test
+# Apple firmware never belongs here
+*.ipsw
+*.dmg
+*.nand
+*.img3

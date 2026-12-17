@@ -1,2 +1,71 @@
-# hexarium
-iOS6 under iOS27 / iOS6 из под iOS 27
+<p align="center"><img src="assets/banner.png" alt="Hexarium"></p>
+
+<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
+
+<p align="center">
+  <img alt="GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-ff9a3d">
+  <img alt="iPhone arm64" src="https://img.shields.io/badge/host-iPhone%20arm64-3a54be">
+  <a href="../../actions/workflows/engine.yml"><img alt="Engine build" src="../../actions/workflows/engine.yml/badge.svg"></a>
+</p>
+
+**Hexarium** is an attempt to run the real iOS 6 inside an ordinary app on a modern iPhone: no jailbreak, no flashing, no downgrade, no computer nearby.
+
+It is not a theme or a recreated interface. The app contains an emulated iPhone 4, and iOS 6 boots on that, from firmware you prepare yourself.
+
+> [!WARNING]
+> Early days. **Hexarium cannot boot iOS 6 yet.** Right now we are getting the engine to build for iPhone.
+
+## Progress
+
+| Stage | State |
+| --- | --- |
+| Engine builds for iPhone (arm64) | 🚧 in progress |
+| App: screen, touch, Home and power buttons, firmware picker | ⏳ next |
+| JIT through StikDebug on iOS 27 | ⏳ next, the main risk |
+| iOS 6 boots to the Home Screen | ⏳ later |
+| Sound, Wi-Fi, old apps | ⏳ later |
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Modern iPhone"] --> B["Hexarium app"] --> C["qemu-ios engine"] --> D["Emulated iPhone 4"] --> E["iOS 6"]
+```
+
+- **CPU.** iOS 6 is 32-bit and modern iPhones cannot run 32-bit code, so the engine translates it on the fly.
+- **JIT.** Translation needs permission to run generated code. iOS only allows that while a debugger is attached, which is what StikDebug is for.
+- **Graphics.** The engine passes OpenGL ES calls on to the phone's real GPU.
+
+## Building
+
+You do not need a Mac: GitHub Actions builds every change. Logs and the result are in the **Actions** tab, in the `result` archive.
+
+On a Mac with Xcode:
+
+```sh
+brew install pkgconf
+python3 -m venv venv && source venv/bin/activate
+pip install meson ninja packaging distlib setuptools
+bash build-engine.sh
+```
+
+## Firmware
+
+Apple firmware is **not included and never will be**: it belongs to Apple. Please do not post it here, in issues or in pull requests.
+
+## Built on
+
+| Project | Authors | What we use | License |
+| --- | --- | --- | --- |
+| [qemu-ios](https://github.com/samhenrigold/qemu-ios) | samhenrigold and contributors | the engine: old iPhone emulation and its iOS host code | GPL-2.0 |
+| [QEMU](https://www.qemu.org) | Fabrice Bellard and the QEMU team | the base of the engine | GPL-2.0 |
+| [UTM](https://github.com/utmapp/UTM) | UTM contributors | reference for building QEMU for iOS | Apache-2.0 |
+| [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) | libslirp contributors | networking | BSD-3-Clause |
+| [GLib](https://gitlab.gnome.org/GNOME/glib) | the GNOME Project | system library | LGPL-2.1-or-later |
+| [Pixman](https://www.pixman.org) | Pixman contributors | image handling | MIT |
+
+## License
+
+[GNU GPL version 2](LICENSE), like the engine. In short: use, study, change and share it, but anyone who gets the app must also be able to get its source under the same terms.
+
+Not affiliated with Apple. iPhone and iOS are trademarks of their owners. QEMU is a trademark of Fabrice Bellard.
