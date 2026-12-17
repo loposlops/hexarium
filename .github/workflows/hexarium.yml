@@ -1,0 +1,82 @@
+name: Hexarium
+on:
+  push:
+    paths-ignore: ['**.md', 'assets/banner.png', 'jit-test/**', '.github/workflows/jit-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hexarium-${{ github.ref }}
+  cancel-in-progress: true
+# Intel Macs cross-compile for iPhone just as well and have a much shorter queue
+jobs:
+  engine:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: out/engine
+          key: engine-${{ hashFiles('build-engine.sh', 'scripts/patch-engine.py', 'compat/**', 'tests/**') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q meson ninja packaging distlib setuptools
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: bash build-engine.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: engine, path: "out/engine" }
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with: { name: engine-logs, path: "logs" }
+  angle:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: out/angle
+          key: angle-${{ hashFiles('build-angle.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          command -v ninja || brew install ninja
+          bash build-angle.sh 2>&1 | tee angle.log
+      - uses: actions/upload-artifact@v4
+        with: { name: angle, path: "out/angle" }
+  app:
+    needs: [engine, angle]
+    if: ${{ !cancelled() && needs.engine.result == 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: engine, path: out/engine }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: angle, path: out/angle }
+      - run: bash build-app.sh
+      - name: Open it in the simulator
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          id=$(xcrun simctl list devices available | grep -oE 'iPhone 16 \([0-9A-F-]{36}' | head -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" out/app/sim/Hexarium.app
+          xcrun simctl launch "$id" io.github.loposlops.hexarium
+          sleep 12; xcrun simctl io "$id" screenshot out/app/screen.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Hexarium
+          path: |
+            out/app/Hexarium.ipa
+            out/app/screen.png

@@ -1,0 +1,497 @@
+/* Hexarium: the app around the emulator. SPDX-License-Identifier: GPL-2.0-only */
+#import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <os/proc.h>
+#include <sys/sysctl.h>
+#include "qemu-ios-ui.h"
+
+static NSString *L(NSString *en, NSString *ru)
+{
+    return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ru"] ? ru : en;
+}
+static NSString *docs(NSString *name)
+{
+    return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:name];
+}
+static bool traced(void)
+{
+#if TARGET_OS_SIMULATOR
+    return false;
+#else
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    struct kinfo_proc i = { 0 };
+    size_t n = sizeof(i);
+    return sysctl(mib, 4, &i, &n, NULL, 0) == 0 && (i.kp_proc.p_flag & P_TRACED);
+#endif
+}
+/* QEMU option values escape a comma by doubling it. */
+static NSString *esc(NSString *s) { return [s stringByReplacingOccurrencesOfString:@"," withString:@",,"]; }
+static NSString *tail(NSString *path, NSUInteger max)
+{
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (d.length > max) d = [d subdataWithRange:NSMakeRange(d.length - max, max)];
+    /* Serial output is not always valid UTF-8. */
+    return d ? ([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding]) : @"";
+}
+
+static UIColor *amber, *ink, *panel;
+
+/* ------------------------------------------------------------------ firmware */
+
+/*
+ * Documents/Device      what the person imported, never written to: kboot.bin, nor.bin, nand/ ...
+ * Documents/State       this phone's own storage, an instant APFS clone made on the first start
+ */
+@interface Firmware : NSObject
+@end
+@implementation Firmware
++ (NSString *)rootIn:(NSString *)dir depth:(int)depth
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"kboot.bin"]] && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"nand"]]) return dir;
+    if (depth) for (NSString *n in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        NSString *p = [dir stringByAppendingPathComponent:n];
+        BOOL isDir = NO;
+        if ([n isEqual:@"State"] || ![fm fileExistsAtPath:p isDirectory:&isDir] || !isDir) continue;
+        NSString *r = [self rootIn:p depth:depth - 1];
+        if (r) return r;
+    }
+    return nil;
+}
++ (NSString *)root { return [self rootIn:docs(@"") depth:3]; }
++ (NSDictionary *)json:(NSString *)name
+{
+    NSData *d = [NSData dataWithContentsOfFile:[self.root stringByAppendingPathComponent:name]];
+    id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    return [o isKindOfClass:NSDictionary.class] ? o : nil;
+}
++ (NSArray<NSString *> *)arguments:(NSError **)e
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = self.root, *state = docs(@"State"), *nand = [root stringByAppendingPathComponent:@"nand"];
+    if (![fm createDirectoryAtPath:state withIntermediateDirectories:YES attributes:nil error:e]) return nil;
+    NSString *nor = [state stringByAppendingPathComponent:@"nor.bin"], *baseNor = [root stringByAppendingPathComponent:@"nor.bin"];
+    if (![fm fileExistsAtPath:nor]) {
+        if ([fm fileExistsAtPath:baseNor]) { if (![fm copyItemAtPath:baseNor toPath:nor error:e]) return nil; }
+        else {
+            NSMutableData *d = [NSMutableData dataWithLength:1 << 20];
+            memset(d.mutableBytes, 0xff, d.length);
+            if (![d writeToFile:nor options:0 error:e]) return nil;
+        }
+    }
+    NSMutableString *m = [NSMutableString stringWithFormat:@"iPhone-4,kboot=%@,nor-rw=%@", esc([root stringByAppendingPathComponent:@"kboot.bin"]), esc(nor)];
+    /* Newer stores are written in place, so the phone gets a clone; older ones take an overlay of changed pages. */
+    NSData *g = [NSData dataWithContentsOfFile:[nand stringByAppendingPathComponent:@"geometry.json"]];
+    NSDictionary *geo = g ? [NSJSONSerialization JSONObjectWithData:g options:0 error:nil] : nil;
+    if ([geo isKindOfClass:NSDictionary.class] && [@[ @"nand-xor-ff-v2", @"nand-xor-blank-v2" ] containsObject:geo[@"storage_format"] ?: @""]) {
+        NSString *live = [state stringByAppendingPathComponent:@"nand"], *part = [state stringByAppendingPathComponent:@"nand.part"];
+        if (![fm fileExistsAtPath:live]) {
+            [fm removeItemAtPath:part error:nil];
+            if (![fm copyItemAtPath:nand toPath:part error:e] || ![fm moveItemAtPath:part toPath:live error:e]) return nil;
+        }
+        [m appendFormat:@",nand=%@", esc(live)];
+    } else {
+        NSString *over = [state stringByAppendingPathComponent:@"overlay"];
+        if (![fm createDirectoryAtPath:over withIntermediateDirectories:YES attributes:nil error:e]) return nil;
+        [m appendFormat:@",nand=%@,nand-overlay=%@", esc(nand), esc(over)];
+    }
+    id die = [self json:@"identity.json"][@"die-id"];
+    if ([die isKindOfClass:NSArray.class]) die = [die componentsJoinedByString:@":"];
+    if ([die isKindOfClass:NSString.class] && [die length]) [m appendFormat:@",die-id=%@", esc(die)];
+    NSMutableArray *a = [@[ @"-M", m, @"-display", @"none", @"-no-shutdown", @"-audio", @"driver=none", @"-monitor", @"none",
+                            @"-serial", [@"file:" stringByAppendingString:docs(@"serial.log")] ] mutableCopy];
+    /* Optional extra engine arguments, one per line. */
+    NSString *extra = [NSString stringWithContentsOfFile:docs(@"args.txt") encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *l in [extra componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) if (l.length) [a addObject:l];
+    return a;
+}
+@end
+
+/* -------------------------------------------------------------------- engine */
+
+static bool engine_used;
+static void (^engine_ended)(int);
+
+static void *engine_thread(void *arg)
+{
+    NSArray<NSString *> *a = CFBridgingRelease(arg);
+    char **argv = calloc(a.count + 1, sizeof(char *));
+    for (NSUInteger i = 0; i < a.count; i++) argv[i] = strdup(a[i].UTF8String);
+    int r = qemu_ios_main((int)a.count, argv);
+    dispatch_async(dispatch_get_main_queue(), ^{ if (engine_ended) engine_ended(r); });
+    return NULL;
+}
+static void engine_start(NSArray<NSString *> *args)
+{
+    engine_used = true;
+    [@"" writeToFile:docs(@"serial.log") atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    freopen(docs(@"engine.log").fileSystemRepresentation, "w", stderr);
+    dup2(fileno(stderr), STDOUT_FILENO);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    /* iOS refuses code pages unless the buffer is mapped twice and the debugger has approved it: split-wx=on. */
+    NSArray *all = [@[ @"hexarium", @"-accel", @"tcg,split-wx=on,tb-size=256" ] arrayByAddingObjectsFromArray:args];
+    fprintf(stderr, "[hexarium] %s\n", [all componentsJoinedByString:@" "].UTF8String);
+    pthread_attr_t at;
+    pthread_t t;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 8 << 20);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_create(&t, &at, engine_thread, (void *)CFBridgingRetain(all));
+}
+
+/* -------------------------------------------------------------------- screen */
+
+@interface ScreenView : UIView
+@property uint64_t serial;
+@property UITouch *finger;
+@end
+@implementation ScreenView
+- (void)tick
+{
+    const void *px = NULL;
+    int w = 0, h = 0;
+    uint64_t s = self.serial;
+    if (!qemu_ios_ui_frame(&px, &w, &h, &s) || !px || w <= 0 || h <= 0) return;
+    self.serial = s;
+    NSData *copy = [NSData dataWithBytes:px length:(size_t)w * h * 4];
+    CGDataProviderRef p = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGImageRef i = CGImageCreate(w, h, 8, 32, w * 4, cs, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, p, NULL, false, kCGRenderingIntentDefault);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.contents = (__bridge id)i;
+    [CATransaction commit];
+    CGImageRelease(i);
+    CGColorSpaceRelease(cs);
+    CGDataProviderRelease(p);
+}
+- (void)send:(UITouch *)t phase:(int)phase
+{
+    if (!qemu_ios_ui_ready()) return;
+    CGPoint p = [t locationInView:self];
+    qemu_ios_ui_touch(0, phase, MIN(MAX(p.x / self.bounds.size.width, 0), 1), MIN(MAX(p.y / self.bounds.size.height, 0), 1));
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (!self.finger) { self.finger = ts.anyObject; [self send:self.finger phase:QEMU_IOS_TOUCH_BEGIN]; } }
+- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (self.finger && [ts containsObject:self.finger]) [self send:self.finger phase:QEMU_IOS_TOUCH_UPDATE]; }
+- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (self.finger && [ts containsObject:self.finger]) { [self send:self.finger phase:QEMU_IOS_TOUCH_END]; self.finger = nil; } }
+- (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self touchesEnded:ts withEvent:e]; }
+@end
+
+/* ---------------------------------------------------------------------- logs */
+
+@interface LogController : UIViewController
+@end
+@implementation LogController
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.title = L(@"Log", @"Журнал");
+    self.view.backgroundColor = ink;
+    UITextView *t = [[UITextView alloc] initWithFrame:self.view.bounds];
+    t.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    t.editable = NO;
+    t.backgroundColor = UIColor.clearColor;
+    t.textColor = [UIColor colorWithWhite:.85 alpha:1];
+    t.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    t.text = [self report];
+    [self.view addSubview:t];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:L(@"Copy", @"Скопировать") style:UIBarButtonItemStylePlain target:self action:@selector(copyLog)];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+}
+- (NSString *)report
+{
+    return [NSString stringWithFormat:@"Hexarium %@, iOS %@\n\n== engine\n%@\n\n== iOS 6 console\n%@", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"],
+            UIDevice.currentDevice.systemVersion, tail(docs(@"engine.log"), 12000), tail(docs(@"serial.log"), 20000)];
+}
+- (void)copyLog { UIPasteboard.generalPasteboard.string = [self report]; self.navigationItem.rightBarButtonItem.title = L(@"Copied", @"Скопировано"); }
+- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+@end
+
+/* ---------------------------------------------------------------------- main */
+
+@interface VC : UIViewController <UIDocumentPickerDelegate>
+@property UIStackView *home;
+@property UILabel *status, *detail;
+@property UIButton *start, *import, *check, *reset, *log;
+@property UIView *phone;
+@property ScreenView *screen;
+@property CADisplayLink *link;
+@end
+
+@implementation VC
+- (BOOL)prefersStatusBarHidden { return self.phone != nil; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return self.phone != nil; }
+
+- (UIButton *)button:(NSString *)title filled:(BOOL)filled action:(SEL)a
+{
+    UIButtonConfiguration *c = filled ? UIButtonConfiguration.filledButtonConfiguration : UIButtonConfiguration.grayButtonConfiguration;
+    c.title = title;
+    c.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    c.baseBackgroundColor = filled ? amber : panel;
+    c.baseForegroundColor = filled ? UIColor.blackColor : UIColor.whiteColor;
+    UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
+    [b addTarget:self action:a forControlEvents:UIControlEventTouchUpInside];
+    [b.heightAnchor constraintEqualToConstant:52].active = YES;
+    return b;
+}
+
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.view.backgroundColor = ink;
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"Icon60"]];
+    icon.layer.cornerRadius = 22;
+    icon.clipsToBounds = YES;
+    [icon.widthAnchor constraintEqualToConstant:96].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:96].active = YES;
+    UILabel *title = [UILabel new];
+    title.text = @"Hexarium";
+    title.font = [UIFont systemFontOfSize:40 weight:UIFontWeightHeavy];
+    title.textColor = UIColor.whiteColor;
+    self.status = [UILabel new];
+    self.status.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
+    self.status.textColor = UIColor.whiteColor;
+    self.detail = [UILabel new];
+    self.detail.font = [UIFont systemFontOfSize:16];
+    self.detail.textColor = [UIColor colorWithRed:.75 green:.79 blue:.92 alpha:1];
+    for (UILabel *l in @[ self.status, self.detail ]) { l.numberOfLines = 0; }
+    self.start = [self button:L(@"Start iPhone 4", @"Запустить iPhone 4") filled:YES action:@selector(startPhone)];
+    self.import = [self button:L(@"Choose firmware folder", @"Выбрать папку с прошивкой") filled:NO action:@selector(pick)];
+    self.check = [self button:L(@"Test the engine", @"Проверить движок") filled:NO action:@selector(selfTest)];
+    self.reset = [self button:L(@"Erase this iPhone 4", @"Стереть этот iPhone 4") filled:NO action:@selector(eraseState)];
+    self.log = [self button:L(@"Log", @"Журнал") filled:NO action:@selector(showLog)];
+    self.home = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, title, self.status, self.detail, self.start, self.import, self.check, self.reset, self.log ]];
+    self.home.axis = UILayoutConstraintAxisVertical;
+    self.home.spacing = 12;
+    self.home.alignment = UIStackViewAlignmentLeading;
+    [self.home setCustomSpacing:24 afterView:self.detail];
+    self.home.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.home];
+    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.home.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],
+        [self.home.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24],
+        [self.home.centerYAnchor constraintEqualToAnchor:g.centerYAnchor] ]];
+    for (UIButton *b in @[ self.start, self.import, self.check, self.reset, self.log ]) [b.widthAnchor constraintEqualToAnchor:self.home.widthAnchor].active = YES;
+    NSNotificationCenter *n = NSNotificationCenter.defaultCenter;
+    /* iOS kills an app that draws in the background, so this must happen before it gets there. */
+    [n addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *x) { if (self.phone && qemu_ios_ui_ready()) qemu_ios_set_foreground(false); }];
+    [n addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *x) {
+        if (self.phone && qemu_ios_ui_ready()) qemu_ios_set_foreground(true);
+        if (!self.phone && !engine_used) [self refresh];
+    }];
+    engine_ended = ^(int code) { [self say:L(@"The engine has stopped", @"Движок остановился") detail:[NSString stringWithFormat:L(@"Exit code %d. Reopen the app to start again.", @"Код %d. Чтобы запустить снова, открой приложение заново."), code]]; };
+    [self refresh];
+    if ([NSFileManager.defaultManager fileExistsAtPath:docs(@".running")]) {
+        [NSFileManager.defaultManager removeItemAtPath:docs(@".running") error:nil];
+        [self say:L(@"The last run was cut short", @"Прошлый запуск прервался") detail:L(@"The log shows where it stopped. Copy it and send it to the developers.", @"В журнале видно, на чём он остановился. Скопируй его и пришли разработчикам.")];
+    }
+}
+
+- (void)say:(NSString *)s detail:(NSString *)d { self.status.text = s; self.detail.text = d; }
+
+- (void)refresh
+{
+    bool fw = Firmware.root != nil, jit = traced();
+    self.start.enabled = fw && !engine_used;
+    self.check.enabled = !engine_used;
+    self.reset.hidden = ![NSFileManager.defaultManager fileExistsAtPath:docs(@"State")];
+    self.reset.enabled = !engine_used;
+    NSString *j = jit ? L(@"JIT: on", @"JIT: включён") : L(@"JIT: off. Start the app through StikDebug with universal.js", @"JIT: выключен. Запусти приложение через StikDebug со скриптом universal.js");
+    [self say:fw ? L(@"Firmware found", @"Прошивка на месте") : L(@"No firmware yet", @"Прошивки пока нет")
+       detail:[j stringByAppendingString:fw ? @"" : L(@"\nIt is the folder with kboot.bin and nand, prepared on a computer.", @"\nЭто папка с файлом kboot.bin и папкой nand, её готовят на компьютере.")]];
+}
+
+- (void)showLog
+{
+    UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:[LogController new]];
+    n.view.tintColor = amber;
+    [self presentViewController:n animated:YES completion:nil];
+}
+
+- (bool)ready
+{
+    if (traced()) return true;
+    [self say:L(@"JIT is off", @"JIT выключен") detail:L(@"Start Hexarium through StikDebug with universal.js, then try again.", @"Запусти Hexarium через StikDebug со скриптом universal.js и попробуй снова.")];
+    return false;
+}
+
+/* The engine can end the whole app on an error, so leave a note to find on the next launch. */
+- (void)begin:(NSArray *)args
+{
+    [@"" writeToFile:docs(@".running") atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    for (UIButton *b in @[ self.start, self.import, self.check, self.reset ]) b.enabled = NO;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    engine_start(args);
+}
+
+- (void)selfTest
+{
+    if (![self ready]) return;
+    [self say:L(@"Testing…", @"Проверяю…") detail:L(@"A small program of ours runs on an emulated processor.", @"На эмулируемом процессоре выполняется наша маленькая программа.")];
+    NSString *bin = [NSBundle.mainBundle pathForResource:@"selftest" ofType:@"bin"];
+    CFTimeInterval t = CACurrentMediaTime();
+    [self begin:@[ @"-M", @"virt", @"-cpu", @"cortex-a15", @"-m", @"64", @"-display", @"none", @"-nic", @"none", @"-monitor", @"none",
+                   @"-serial", [@"file:" stringByAppendingString:docs(@"serial.log")],
+                   @"-device", [NSString stringWithFormat:@"loader,file=%@,addr=0x40010000,cpu-num=0", esc(bin)] ]];
+    [NSTimer scheduledTimerWithTimeInterval:.1 repeats:YES block:^(NSTimer *timer) {
+        CFTimeInterval dt = CACurrentMediaTime() - t;
+        bool ok = [tail(docs(@"serial.log"), 100) containsString:@"HEXARIUM-OK"];
+        if (!ok && dt < 40) return;
+        [timer invalidate];
+        [NSFileManager.defaultManager removeItemAtPath:docs(@".running") error:nil];
+        if (ok) [self say:L(@"✅ The engine works", @"✅ Движок работает")
+                   detail:[NSString stringWithFormat:L(@"600 million ARM instructions in %.1f s, start included.\nReopen the app before starting iPhone 4.", @"600 миллионов команд ARM за %.1f с вместе с запуском.\nПеред запуском iPhone 4 открой приложение заново."), dt]];
+        else [self say:L(@"❌ No answer from the engine", @"❌ Движок не ответил") detail:L(@"Copy the log and send it to the developers.", @"Скопируй журнал и пришли разработчикам.")];
+    }];
+}
+
+- (void)startPhone
+{
+    if (![self ready]) return;
+    [self say:L(@"Preparing…", @"Готовлю…") detail:@""];
+    self.start.enabled = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *e = nil;
+        NSArray *a = [Firmware arguments:&e];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!a) { self.start.enabled = YES; [self say:L(@"Could not prepare the storage", @"Не получилось подготовить память") detail:e.localizedDescription]; return; }
+            [self openPhone];
+            [self begin:a];
+        });
+    });
+}
+
+- (UIButton *)key:(NSString *)symbol code:(int)code label:(NSString *)label
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setImage:[UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+    b.tintColor = UIColor.whiteColor;
+    b.backgroundColor = panel;
+    b.layer.cornerRadius = 28;
+    b.accessibilityLabel = label;
+    b.tag = code;
+    [b.widthAnchor constraintEqualToConstant:56].active = YES;
+    [b.heightAnchor constraintEqualToConstant:56].active = YES;
+    if (code < 0) [b addTarget:self action:@selector(showLog) forControlEvents:UIControlEventTouchUpInside];
+    else {
+        [b addTarget:self action:@selector(keyDown:) forControlEvents:UIControlEventTouchDown];
+        [b addTarget:self action:@selector(keyUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    }
+    return b;
+}
+- (void)keyDown:(UIButton *)b { if (qemu_ios_ui_ready()) qemu_ios_ui_button((int)b.tag, true); }
+- (void)keyUp:(UIButton *)b { if (qemu_ios_ui_ready()) qemu_ios_ui_button((int)b.tag, false); }
+
+- (void)openPhone
+{
+    self.home.hidden = YES;
+    self.phone = [[UIView alloc] initWithFrame:self.view.bounds];
+    self.phone.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.phone.backgroundColor = UIColor.blackColor;
+    [self.view addSubview:self.phone];
+    self.screen = [ScreenView new];
+    self.screen.backgroundColor = [UIColor colorWithWhite:.05 alpha:1];
+    self.screen.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *keys = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self key:@"power" code:QEMU_IOS_BUTTON_POWER label:L(@"Power", @"Питание")],
+        [self key:@"speaker.minus" code:QEMU_IOS_BUTTON_VOLUME_DOWN label:L(@"Volume down", @"Тише")],
+        [self key:@"circle.circle" code:QEMU_IOS_BUTTON_HOME label:L(@"Home", @"Домой")],
+        [self key:@"speaker.plus" code:QEMU_IOS_BUTTON_VOLUME_UP label:L(@"Volume up", @"Громче")],
+        [self key:@"doc.text" code:-1 label:L(@"Log", @"Журнал")] ]];
+    keys.distribution = UIStackViewDistributionEqualSpacing;
+    keys.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.phone addSubview:self.screen];
+    [self.phone addSubview:keys];
+    UILayoutGuide *g = self.phone.safeAreaLayoutGuide;
+    NSLayoutConstraint *wide = [self.screen.widthAnchor constraintEqualToAnchor:g.widthAnchor];
+    wide.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        wide, [self.screen.widthAnchor constraintLessThanOrEqualToAnchor:g.widthAnchor],
+        [self.screen.heightAnchor constraintEqualToAnchor:self.screen.widthAnchor multiplier:1.5],
+        [self.screen.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
+        [self.screen.topAnchor constraintGreaterThanOrEqualToAnchor:g.topAnchor constant:8],
+        [self.screen.bottomAnchor constraintEqualToAnchor:keys.topAnchor constant:-20],
+        [keys.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24], [keys.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24],
+        [keys.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12] ]];
+    qemu_ios_ui_attach(NULL, NULL);
+    self.link = [CADisplayLink displayLinkWithTarget:self.screen selector:@selector(tick)];
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    [self setNeedsStatusBarAppearanceUpdate];
+    [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    engine_ended = ^(int code) {
+        [NSFileManager.defaultManager removeItemAtPath:docs(@".running") error:nil];
+        [self.link invalidate];
+        [self.phone removeFromSuperview];
+        self.phone = nil;
+        self.home.hidden = NO;
+        [self say:L(@"iPhone 4 is off", @"iPhone 4 выключен") detail:L(@"Reopen the app to start it again.", @"Чтобы запустить снова, открой приложение заново.")];
+    };
+}
+
+- (void)pick
+{
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeFolder ]];
+    p.delegate = self;
+    [self presentViewController:p animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
+{
+    NSURL *u = urls.firstObject;
+    [self say:L(@"Copying the firmware…", @"Копирую прошивку…") detail:L(@"Keep the app open.", @"Не закрывай приложение.")];
+    for (UIButton *b in @[ self.start, self.import, self.check ]) b.enabled = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *fm = NSFileManager.defaultManager;
+        BOOL scoped = [u startAccessingSecurityScopedResource];
+        NSString *src = [Firmware rootIn:u.path depth:2], *part = docs(@"Device.part"), *dst = docs(@"Device");
+        NSError *e = nil;
+        bool ok = false;
+        if (!src) e = [NSError errorWithDomain:@"Hexarium" code:1 userInfo:@{ NSLocalizedDescriptionKey: L(@"There is no kboot.bin and nand in this folder.", @"В этой папке нет kboot.bin и nand.") }];
+        else if ([src isEqual:dst]) ok = true;
+        else {
+            [fm removeItemAtPath:part error:nil];
+            if ([fm copyItemAtPath:src toPath:part error:&e]) {
+                /* A new firmware starts with clean storage. */
+                [fm removeItemAtPath:dst error:nil];
+                [fm removeItemAtPath:docs(@"State") error:nil];
+                ok = [fm moveItemAtPath:part toPath:dst error:&e];
+            } else [fm removeItemAtPath:part error:nil];
+        }
+        if (scoped) [u stopAccessingSecurityScopedResource];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.import.enabled = YES;
+            [self refresh];
+            if (!ok) [self say:L(@"Firmware not added", @"Прошивка не добавлена") detail:e.localizedDescription];
+        });
+    });
+}
+
+- (void)eraseState
+{
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:L(@"Erase this iPhone 4?", @"Стереть этот iPhone 4?") message:L(@"Everything done inside iOS 6 will be lost. The firmware stays.", @"Всё, что сделано внутри iOS 6, пропадёт. Прошивка останется.") preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Cancel", @"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Erase", @"Стереть") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+        [NSFileManager.defaultManager removeItemAtPath:docs(@"State") error:nil];
+        [self refresh];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+@end
+
+@interface App : UIResponder <UIApplicationDelegate>
+@property (nonatomic, strong) UIWindow *window;
+@end
+@implementation App
+- (BOOL)application:(UIApplication *)a didFinishLaunchingWithOptions:(NSDictionary *)o
+{
+    amber = [UIColor colorWithRed:1 green:.71 blue:.28 alpha:1];
+    ink = [UIColor colorWithRed:.04 green:.05 blue:.11 alpha:1];
+    panel = [UIColor colorWithRed:.13 green:.16 blue:.31 alpha:1];
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.window.rootViewController = [VC new];
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+@end
+int main(int argc, char **argv) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"App"); } }

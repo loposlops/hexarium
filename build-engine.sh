@@ -38,6 +38,7 @@ step pixman M "$W/pixman" -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlib
 ENGINE=5cf978107abc26e3a5cb60996b964c0ad39424ef
 fetch_engine(){ git init -q "$W/qemu" && git -C "$W/qemu" fetch --depth 1 https://github.com/samhenrigold/qemu-ios "$ENGINE" && git -C "$W/qemu" checkout -q FETCH_HEAD; }
 step fetch-engine fetch_engine
+step patch-engine python3 "$ROOT/scripts/patch-engine.py" "$W/qemu"
 # Graphics go through ANGLE (OpenGL ES on top of Metal), the renderer the Windows, Linux and Android builds use.
 # Only its headers are needed here: the app ships the libraries and the engine opens them at run time.
 ANGLE=3d5feae4378fee3404431223d908446041348761   # the revision the engine was tested with
@@ -61,4 +62,6 @@ cp "$W/qemu/build/meson-logs/meson-log.txt" "$LOG/" 2>/dev/null
 # -k 0: collect every compile error in one run instead of stopping at the first
 eng(){ cd "$W/qemu/build" && ninja -k 0 qemu-system-arm; }
 echo "::group::engine"; if eng > "$LOG/engine.log" 2>&1; then echo "OK engine" | tee -a "$LOG/summary.txt"; else echo "FAIL engine" | tee -a "$LOG/summary.txt"; grep -nE "error:|undefined|Undefined|FAILED" "$LOG/engine.log" | sort -u -t: -k3 | head -120 | tee "$LOG/errors.txt"; echo "::endgroup::"; exit 1; fi; echo "::endgroup::"
-{ ls -l "$W"/qemu/build/qemu-system-arm*; xcrun vtool -show-build "$W/qemu/build/qemu-system-arm"; } | tee -a "$LOG/summary.txt"
+step library env HEX_CFLAGS="-I$ROOT/compat -I$P/include" bash "$W/qemu/contrib/macos-app/make-dylib-macos.sh" "$W/qemu/build"
+mkdir -p "$ROOT/out/engine" && cp "$W/qemu/build/libqemu-arm.dylib" "$W/qemu/contrib/ios-app/qemu-ios-ui.h" "$ROOT/out/engine/"
+{ ls -l "$ROOT/out/engine"; xcrun vtool -show-build "$ROOT/out/engine/libqemu-arm.dylib"; xcrun otool -L "$ROOT/out/engine/libqemu-arm.dylib"; } | tee -a "$LOG/summary.txt"

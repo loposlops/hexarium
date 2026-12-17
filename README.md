@@ -5,7 +5,7 @@
 <p align="center">
   <img alt="GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-ff9a3d">
   <img alt="iPhone arm64" src="https://img.shields.io/badge/host-iPhone%20arm64-3a54be">
-  <a href="../../actions/workflows/engine.yml"><img alt="Engine build" src="../../actions/workflows/engine.yml/badge.svg"></a>
+  <a href="../../actions/workflows/hexarium.yml"><img alt="Engine build" src="../../actions/workflows/hexarium.yml/badge.svg"></a>
 </p>
 
 **Hexarium** is an attempt to run the real iOS 6 inside an ordinary app on a modern iPhone: no jailbreak, no flashing, no downgrade, no computer nearby.
@@ -13,15 +13,15 @@
 It is not a theme or a recreated interface. The app contains an emulated iPhone 4, and iOS 6 boots on that, from firmware you prepare yourself.
 
 > [!WARNING]
-> Early days. **Hexarium cannot boot iOS 6 yet.** The engine now builds for iPhone; the app and the JIT test come next.
+> Early days. **Hexarium cannot boot iOS 6 yet.** The engine now builds for iPhone and JIT works; the app comes next.
 
 ## Progress
 
 | Stage | State |
 | --- | --- |
 | Engine builds for iPhone (arm64) | ✅ done |
-| App: screen, touch, Home and power buttons, firmware picker | ⏳ next |
-| JIT through StikDebug on iOS 27 | ⏳ next, the main risk |
+| App: screen, touch, Home and power buttons, firmware picker | 🚧 in progress |
+| JIT through StikDebug on iOS 27 (iPhone 17 Pro Max) | ✅ tested |
 | iOS 6 boots to the Home Screen | ⏳ later |
 | Sound, Wi-Fi, old apps | ⏳ later |
 
@@ -38,7 +38,7 @@ flowchart LR
 
 ## Building
 
-You do not need a Mac: GitHub Actions builds every change. Logs and the result are in the **Actions** tab, in the `result` archive.
+You do not need a Mac: GitHub Actions builds every change. Logs and the result are in the **Actions** tab, in the `Hexarium` archive.
 
 On a Mac with Xcode:
 

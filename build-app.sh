@@ -1,0 +1,21 @@
+#!/bin/bash
+# Packs the app, the engine (out/engine) and ANGLE (out/angle) into an IPA, plus an engine-less simulator copy.
+set -euo pipefail
+R=$PWD; O=$R/out/app; rm -rf "$O"; mkdir -p "$O/Payload" "$O/sim"
+make(){ # sdk target folder extra...
+  local sdk=$1 t=$2 app="$3/Hexarium.app"; shift 3; mkdir -p "$app"
+  sed "s#<string>1</string>#<string>${BUILD_NUMBER:-1}</string>#" app/Info.plist > "$app/Info.plist"; cp app/selftest.bin "$app/"
+  xcrun --sdk $sdk clang -target $t -isysroot "$(xcrun --sdk $sdk --show-sdk-path)" -fobjc-arc -O2 -Wall -I"$R/out/engine" app/main.m "$@" \
+    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework UniformTypeIdentifiers \
+    -Wl,-rpath,@executable_path/Frameworks -o "$app/Hexarium"
+  sips -z 120 120 assets/icon-1024.png --out "$app/Icon60@2x.png" >/dev/null; sips -z 180 180 assets/icon-1024.png --out "$app/Icon60@3x.png" >/dev/null
+}
+make iphoneos arm64-apple-ios15.0 "$O/Payload" "$R/out/engine/libqemu-arm.dylib"
+A="$O/Payload/Hexarium.app"; mkdir -p "$A/Frameworks"; cp LICENSE "$A/LICENSE.txt"
+cp "$R/out/engine/libqemu-arm.dylib" "$A/Frameworks/"; strip -x "$A/Frameworks/libqemu-arm.dylib" || true
+[ -d "$R/out/angle/libEGL.framework" ] && cp -R "$R"/out/angle/*.framework "$A/Frameworks/" && cp "$R/out/angle/ANGLE-LICENSE.txt" "$A/" || echo "NO ANGLE IN THIS BUILD"
+echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>' > "$O/ent.plist"
+for f in "$A"/Frameworks/*; do codesign -f -s - "$f"; done
+codesign -f -s - --entitlements "$O/ent.plist" "$A"
+(cd "$O" && zip -qry Hexarium.ipa Payload); unzip -l "$O/Hexarium.ipa"
+make iphonesimulator "$(uname -m)-apple-ios15.0-simulator" "$O/sim" app/stub.c
