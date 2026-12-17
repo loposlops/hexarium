@@ -13,13 +13,13 @@
 It is not a theme or a recreated interface. The app contains an emulated iPhone 4, and iOS 6 boots on that, from firmware you prepare yourself.
 
 > [!WARNING]
-> Early days. **Hexarium cannot boot iOS 6 yet.** Right now we are getting the engine to build for iPhone.
+> Early days. **Hexarium cannot boot iOS 6 yet.** The engine now builds for iPhone; the app and the JIT test come next.
 
 ## Progress
 
 | Stage | State |
 | --- | --- |
-| Engine builds for iPhone (arm64) | 🚧 in progress |
+| Engine builds for iPhone (arm64) | ✅ done |
 | App: screen, touch, Home and power buttons, firmware picker | ⏳ next |
 | JIT through StikDebug on iOS 27 | ⏳ next, the main risk |
 | iOS 6 boots to the Home Screen | ⏳ later |
