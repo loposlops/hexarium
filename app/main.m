@@ -333,7 +333,7 @@ static void engine_start(NSArray<NSString *> *args)
     CFTimeInterval t = CACurrentMediaTime();
     [self begin:@[ @"-M", @"virt", @"-cpu", @"cortex-a15", @"-m", @"64", @"-display", @"none", @"-nic", @"none", @"-monitor", @"none",
                    @"-serial", [@"file:" stringByAppendingString:docs(@"serial.log")],
-                   @"-device", [NSString stringWithFormat:@"loader,file=%@,addr=0x40010000,cpu-num=0", esc(bin)] ]];
+                   @"-device", [NSString stringWithFormat:@"loader,file=%@,addr=0x41000000,cpu-num=0", esc(bin)] ]];
     [NSTimer scheduledTimerWithTimeInterval:.1 repeats:YES block:^(NSTimer *timer) {
         CFTimeInterval dt = CACurrentMediaTime() - t;
         bool ok = [tail(docs(@"serial.log"), 100) containsString:@"HEXARIUM-OK"];
