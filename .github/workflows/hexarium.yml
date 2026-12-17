@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: hexarium-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false  # ANGLE takes about an hour, let it finish
 # Intel Macs cross-compile for iPhone just as well and have a much shorter queue
 jobs:
   engine:
