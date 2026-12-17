@@ -62,7 +62,7 @@ static int alloc_code_gen_buffer_splitwx_vmremap(size_t size, Error **errp)
         region.start_aligned = hex_rw;
         region.total_size = hex_size;
         tcg_splitwx_diff = hex_rx - hex_rw;
-        fprintf(stderr, "[hexarium] using the JIT buffer taken at launch, %zu MB\\n", hex_size >> 20);
+        fprintf(stderr, "[hexarium] using the JIT buffer taken at launch, %zu MB\n", hex_size >> 20);
         return PROT_READ | PROT_WRITE;
     }
 '''))
