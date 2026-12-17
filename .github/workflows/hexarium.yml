@@ -33,24 +33,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { name: engine-logs, path: "logs" }
-  angle:
-    runs-on: macos-15-intel
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - id: cache
-        uses: actions/cache@v4
-        with:
-          path: out/angle
-          key: angle-${{ hashFiles('build-angle.sh') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          command -v ninja || brew install ninja
-          bash build-angle.sh 2>&1 | tee angle.log
-      - uses: actions/upload-artifact@v4
-        with: { name: angle, path: "out/angle" }
   app:
-    needs: [engine, angle]
+    needs: [engine]
     if: ${{ !cancelled() && needs.engine.result == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 30
