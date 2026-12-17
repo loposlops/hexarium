@@ -20,6 +20,59 @@ sub("tcg/region.c",
      '            fprintf(stderr, "[hexarium] JIT buffer %zu MB ready, debugger %s\\n", size >> 20,\n'
      '                    is_debugger_attached() ? "still attached" : "released");'))
 
+# The debugger may be asleep by the time a virtual machine starts, so the app takes the buffer when it opens
+# and the engine picks up the ready one.
+sub("tcg/region.c",
+    ("static int alloc_code_gen_buffer_splitwx_vmremap(size_t size, Error **errp)\n{\n", r'''static uint8_t *hex_rw, *hex_rx;
+static size_t hex_size;
+
+int hexarium_jit_prepare(size_t size);
+/* 0, or the number of the step that failed. Blocks until the debugger answers. */
+int hexarium_jit_prepare(size_t size)
+{
+    mach_vm_address_t rx = 0;
+    vm_prot_t cur, max;
+    void *rw = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (rw == MAP_FAILED) {
+        return 1;
+    }
+    if (mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                      (mach_vm_address_t)rw, false, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS) {
+        return 2;
+    }
+    if (mprotect((void *)rx, size, PROT_READ | PROT_EXEC) != 0) {
+        return 3;
+    }
+#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+    break_prepare_jit_region(rx, size);
+#endif
+    if (mprotect(rw, size, PROT_READ | PROT_WRITE) != 0) {
+        return 4;
+    }
+    hex_rx = (uint8_t *)rx;
+    hex_size = size;
+    hex_rw = rw;
+    return 0;
+}
+
+static int alloc_code_gen_buffer_splitwx_vmremap(size_t size, Error **errp)
+{
+    if (hex_rw) {
+        region.start_aligned = hex_rw;
+        region.total_size = hex_size;
+        tcg_splitwx_diff = hex_rx - hex_rw;
+        fprintf(stderr, "[hexarium] using the JIT buffer taken at launch, %zu MB\\n", hex_size >> 20);
+        return PROT_READ | PROT_WRITE;
+    }
+'''))
+
+# Milestones, so a log shows how far a start got.
+sub("system/vl.c",
+    ("    configure_accelerators(argv[0]);\n",
+     '    fprintf(stderr, "[hexarium] machine created\\n");\n    configure_accelerators(argv[0]);\n'
+     '    fprintf(stderr, "[hexarium] processor ready\\n");\n'))
+
 # ANGLE comes as frameworks on iOS.
 sub("hw/arm/gles-host-angle.c.inc",
     ('*egl_name = "libEGL.dylib", *gles_name = "libGLESv2.dylib"',
@@ -29,4 +82,4 @@ sub("hw/arm/gles-host-angle.c.inc",
 sub("contrib/macos-app/make-dylib-macos.sh",
     ("    -mmacosx-version-min=12.0\n", "    $HEX_CFLAGS\n"),
     ("-Wl,-undefined,dynamic_lookup)", "-Wl,-rpath,@loader_path)"),
-    ("_qemu_ios_main\n", "_qemu_ios_main\n_qemu_ios_set_foreground\n"))
+    ("_qemu_ios_main\n", "_qemu_ios_main\n_qemu_ios_set_foreground\n_hexarium_jit_prepare\n"))

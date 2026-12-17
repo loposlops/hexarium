@@ -37,6 +37,11 @@ static NSString *tail(NSString *path, NSUInteger max)
 
 static UIColor *amber, *ink, *panel;
 
+/* From our patched engine: takes the JIT buffer, then releases the debugger. */
+extern int hexarium_jit_prepare(size_t size);
+static enum { JIT_OFF, JIT_WAITING, JIT_ON, JIT_FAILED } jit;
+static int jit_step;
+
 /* ------------------------------------------------------------------ firmware */
 
 /*
@@ -116,6 +121,7 @@ static void (^engine_ended)(int);
 static void *engine_thread(void *arg)
 {
     NSArray<NSString *> *a = CFBridgingRelease(arg);
+    fprintf(stderr, "[hexarium] engine thread started\n");
     char **argv = calloc(a.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < a.count; i++) argv[i] = strdup(a[i].UTF8String);
     int r = qemu_ios_main((int)a.count, argv);
@@ -282,6 +288,7 @@ static void engine_start(NSArray<NSString *> *args)
         if (!self.phone && !engine_used) [self refresh];
     }];
     engine_ended = ^(int code) { [self say:L(@"The engine has stopped", @"Движок остановился") detail:[NSString stringWithFormat:L(@"Exit code %d. Reopen the app to start again.", @"Код %d. Чтобы запустить снова, открой приложение заново."), code]]; };
+    [self takeJIT];
     [self refresh];
     if ([NSFileManager.defaultManager fileExistsAtPath:docs(@".running")]) {
         [NSFileManager.defaultManager removeItemAtPath:docs(@".running") error:nil];
@@ -289,16 +296,34 @@ static void engine_start(NSArray<NSString *> *args)
     }
 }
 
+/* Right at launch, while StikDebug is certainly awake: later iOS may have put it to sleep. */
+- (void)takeJIT
+{
+    if (!traced()) return;
+    jit = JIT_WAITING;
+    NSThread *t = [[NSThread alloc] initWithBlock:^{
+        int r = hexarium_jit_prepare((size_t)256 << 20);
+        dispatch_async(dispatch_get_main_queue(), ^{ jit = r ? JIT_FAILED : JIT_ON; jit_step = r; [self refresh]; });
+    }];
+    t.qualityOfService = NSQualityOfServiceUserInteractive;
+    [t start];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (jit == JIT_WAITING) [self say:L(@"StikDebug does not answer", @"StikDebug не отвечает")
+                                  detail:L(@"Close both apps completely and start Hexarium through StikDebug again.", @"Полностью закрой оба приложения и снова запусти Hexarium через StikDebug.")];
+    });
+}
+
 - (void)say:(NSString *)s detail:(NSString *)d { self.status.text = s; self.detail.text = d; }
 
 - (void)refresh
 {
-    bool fw = Firmware.root != nil, jit = traced();
-    self.start.enabled = fw && !engine_used;
-    self.check.enabled = !engine_used;
+    bool fw = Firmware.root != nil;
+    self.start.enabled = fw && jit == JIT_ON && !engine_used;
+    self.check.enabled = jit == JIT_ON && !engine_used;
     self.reset.hidden = ![NSFileManager.defaultManager fileExistsAtPath:docs(@"State")];
     self.reset.enabled = !engine_used;
-    NSString *j = jit ? L(@"JIT: on", @"JIT: включён") : L(@"JIT: off. Start the app through StikDebug with universal.js", @"JIT: выключен. Запусти приложение через StikDebug со скриптом universal.js");
+    NSString *j = jit == JIT_ON ? L(@"JIT: on", @"JIT: включён") : jit == JIT_WAITING ? L(@"JIT: connecting…", @"JIT: подключаю…")
+        : jit == JIT_FAILED ? [NSString stringWithFormat:L(@"JIT: failed at step %d", @"JIT: ошибка на шаге %d"), jit_step] : L(@"JIT: off. Start the app through StikDebug with universal.js", @"JIT: выключен. Запусти приложение через StikDebug со скриптом universal.js");
     [self say:fw ? L(@"Firmware found", @"Прошивка на месте") : L(@"No firmware yet", @"Прошивки пока нет")
        detail:[j stringByAppendingString:fw ? @"" : L(@"\nIt is the folder with kboot.bin and nand, prepared on a computer.", @"\nЭто папка с файлом kboot.bin и папкой nand, её готовят на компьютере.")]];
 }
@@ -312,7 +337,7 @@ static void engine_start(NSArray<NSString *> *args)
 
 - (bool)ready
 {
-    if (traced()) return true;
+    if (jit == JIT_ON) return true;
     [self say:L(@"JIT is off", @"JIT выключен") detail:L(@"Start Hexarium through StikDebug with universal.js, then try again.", @"Запусти Hexarium через StikDebug со скриптом universal.js и попробуй снова.")];
     return false;
 }
