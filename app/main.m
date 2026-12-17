@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <os/proc.h>
+#include <pthread.h>
 #include <sys/sysctl.h>
 #include "qemu-ios-ui.h"
 
