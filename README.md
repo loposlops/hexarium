@@ -38,7 +38,7 @@ flowchart LR
 
 ## Building
 
-You do not need a Mac: GitHub Actions builds every change. Logs and the result are in the **Actions** tab, in the `result` archive.
+You do not need a Mac: GitHub Actions builds every change. Logs and the result are in the **Actions** tab, in the `result-…` archive.
 
 On a Mac with Xcode:
 

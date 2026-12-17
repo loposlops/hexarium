@@ -10,7 +10,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   engine:
-    runs-on: macos-15
+    # Either Mac can cross-compile for iPhone; Intel often has a shorter queue
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +30,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: result
+          name: result-${{ matrix.os }}
           path: |
             logs/
             work/qemu/build/qemu-system-arm*
