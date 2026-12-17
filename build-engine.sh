@@ -26,12 +26,12 @@ endian = 'little'
 needs_exe_wrapper = true
 pkg_config_libdir = '$P/lib/pkgconfig'
 C
-M(){ local src=$1; shift; meson setup "$src/b" "$src" --cross-file "$W/ios.ini" --prefix "$P" --libdir lib --default-library static --buildtype release "$@" && ninja -C "$src/b" install; }
+M(){ local src=$1; shift; meson setup "$src/b" "$src" --cross-file "$W/ios.ini" --prefix "$P" --libdir lib --default-library static --buildtype release "$@" && ninja -k 0 -C "$src/b" && meson install --no-rebuild -C "$src/b"; }
 
 step selftest python3 "$ROOT/tests/run.py"
 step fetch-glib   get https://download.gnome.org/sources/glib/2.84/glib-2.84.4.tar.xz glib.txz glib
 step fetch-pixman get https://www.cairographics.org/releases/pixman-0.46.4.tar.gz pixman.tgz pixman
-step glib   M "$W/glib" -Dtests=false -Dintrospection=disabled -Dnls=disabled -Dglib_debug=disabled -Ddtrace=disabled -Dsysprof=disabled -Dman-pages=disabled
+step glib   M "$W/glib" -Dpcre2:jit=disabled -Dtests=false -Dintrospection=disabled -Dnls=disabled -Dglib_debug=disabled -Ddtrace=disabled -Dsysprof=disabled -Dman-pages=disabled
 step pixman M "$W/pixman" -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled -Da64-neon=disabled
 
 # Pinned, so a build only changes when we decide to update the engine
