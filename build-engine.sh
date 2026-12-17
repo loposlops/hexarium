@@ -47,7 +47,7 @@ C
 chmod +x "$W/qemu/scripts/entitlement.sh"
 git -C "$W/qemu" rev-parse HEAD > "$LOG/engine-commit.txt"
 cfg(){ mkdir -p "$W/qemu/build" && cd "$W/qemu/build" && CC="$CLANG $T" CXX="$CXX $T" OBJCC="$CLANG $T" AR="$(xcrun --find ar)" RANLIB="$(xcrun --find ranlib)" STRIP="$(xcrun --find strip)" NM="$(xcrun --find nm)" \
-  ../configure --cross-prefix="" --cpu=aarch64 --host-cc=cc --target-list=arm-softmmu --without-default-features --enable-system --enable-tcg --enable-slirp --enable-pixman --enable-fdt=internal --enable-opengl \
+  ../configure --cross-prefix="" --cpu=aarch64 --host-cc=cc --target-list=arm-softmmu --without-default-features --enable-system --enable-tcg --enable-slirp --enable-pixman --enable-fdt=internal \
   --disable-slirp-smbd --disable-cocoa --disable-coreaudio --disable-hvf --disable-vmnet --disable-tools --disable-guest-agent --disable-docs --disable-werror --with-coroutine=sigaltstack --audio-drv-list= \
   --extra-cflags="-I$ROOT/compat -I$P/include" --extra-ldflags="-L$P/lib"; }
 try(){ cfg && return; echo "---- meson log"; tail -150 "$W/qemu/build/meson-logs/meson-log.txt"; return 1; }
