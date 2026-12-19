@@ -86,26 +86,28 @@ static int jit_step;
         }
     }
     NSMutableString *m = [NSMutableString stringWithFormat:@"iPhone-4,kboot=%@,nor-rw=%@", esc([root stringByAppendingPathComponent:@"kboot.bin"]), esc(nor)];
-    /* Newer stores are written in place, so the phone gets a clone; older ones take an overlay of changed pages. */
-    NSData *g = [NSData dataWithContentsOfFile:[nand stringByAppendingPathComponent:@"geometry.json"]];
-    NSDictionary *geo = g ? [NSJSONSerialization JSONObjectWithData:g options:0 error:nil] : nil;
-    if ([geo isKindOfClass:NSDictionary.class] && [@[ @"nand-xor-ff-v2", @"nand-xor-blank-v2" ] containsObject:geo[@"storage_format"] ?: @""]) {
-        NSString *live = [state stringByAppendingPathComponent:@"nand"], *part = [state stringByAppendingPathComponent:@"nand.part"];
-        if (![fm fileExistsAtPath:live]) {
-            [fm removeItemAtPath:part error:nil];
-            if (![fm copyItemAtPath:nand toPath:part error:e] || ![fm moveItemAtPath:part toPath:live error:e]) return nil;
-        }
-        [m appendFormat:@",nand=%@", esc(live)];
-    } else {
-        NSString *over = [state stringByAppendingPathComponent:@"overlay"];
-        if (![fm createDirectoryAtPath:over withIntermediateDirectories:YES attributes:nil error:e]) return nil;
-        [m appendFormat:@",nand=%@,nand-overlay=%@", esc(nand), esc(over)];
-    }
+    /* As Chestnut boots an iPhone 4: the prepared store stays as it is, and this phone's writes go to an overlay. */
+    NSString *over = [state stringByAppendingPathComponent:@"overlay"], *oldClone = [state stringByAppendingPathComponent:@"nand"];
+    if ([fm fileExistsAtPath:oldClone]) [fm removeItemAtPath:oldClone error:nil];   /* left by build 7 */
+    if (![fm createDirectoryAtPath:over withIntermediateDirectories:YES attributes:nil error:e]) return nil;
+    [m appendFormat:@",nand=%@,nand-overlay=%@,baseband=on", esc(nand), esc(over)];
     id die = [self json:@"identity.json"][@"die-id"];
     if ([die isKindOfClass:NSArray.class]) die = [die componentsJoinedByString:@":"];
     if ([die isKindOfClass:NSString.class] && [die length]) [m appendFormat:@",die-id=%@", esc(die)];
+    /* The machine properties the preparation recorded, the ones Chestnut passes on. */
+    NSMutableArray *sim = [NSMutableArray array];
+    NSDictionary *mo = [self json:@"device.lock.json"][@"machine"];
+    if ([mo isKindOfClass:NSDictionary.class]) for (NSString *k in mo) {
+        id v = mo[k];
+        if (![@[ @"wifi-mac", @"bt-mac", @"ecid", @"aes-uid", @"rtc-epoch", @"imei", @"imsi", @"iccid" ] containsObject:k]) continue;
+        NSString *t = [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID() ? ([v boolValue] ? @"on" : @"off") : [v description];
+        if (!t.length) continue;
+        if ([k isEqual:@"imsi"] || [k isEqual:@"iccid"]) [sim addObjectsFromArray:@[ @"-global", [NSString stringWithFormat:@"ios-baseband.%@=%@", k, t] ]];
+        else [m appendFormat:@",%@=%@", k, esc(t)];
+    }
     NSMutableArray *a = [@[ @"-M", m, @"-display", @"none", @"-no-shutdown", @"-audio", @"driver=none", @"-monitor", @"none",
                             @"-serial", [@"file:" stringByAppendingString:docs(@"serial.log")] ] mutableCopy];
+    [a addObjectsFromArray:sim];
     /* Optional extra engine arguments, one per line. */
     NSString *extra = [NSString stringWithContentsOfFile:docs(@"args.txt") encoding:NSUTF8StringEncoding error:nil];
     for (NSString *l in [extra componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) if (l.length) [a addObject:l];
