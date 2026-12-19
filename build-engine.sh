@@ -6,7 +6,7 @@ MIN=15.0; SDK=$(xcrun --sdk iphoneos --show-sdk-path); CLANG=$(xcrun --sdk iphon
 T="-target arm64-apple-ios$MIN -isysroot $SDK"
 export PKG_CONFIG_LIBDIR=$P/lib/pkgconfig PKG_CONFIG_PATH=
 step(){ local n=$1; shift; echo "::group::$n"; if "$@" > "$LOG/$n.log" 2>&1; then echo "OK $n" | tee -a "$LOG/summary.txt"; echo "::endgroup::"; else echo "FAIL $n" | tee -a "$LOG/summary.txt"; tail -60 "$LOG/$n.log"; echo "::endgroup::"; exit 1; fi; }
-get(){ curl -fsSL --retry 4 -o "$W/$2" "$1" && mkdir -p "$W/$3" && tar xf "$W/$2" -C "$W/$3" --strip-components 1; }
+get(){ curl -fsSL --retry 3 --connect-timeout 20 -o "$W/$2" "$1" && mkdir -p "$W/$3" && tar xf "$W/$2" -C "$W/$3" --strip-components 1; }
 
 cat > "$W/ios.ini" <<C
 [binaries]
