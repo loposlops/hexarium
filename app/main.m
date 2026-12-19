@@ -410,26 +410,35 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     });
 }
 
-- (UIButton *)key:(NSString *)symbol code:(int)code label:(NSString *)label
+/* A press of a guest button: down, then up a moment later (or after `hold` seconds). */
+- (void)press:(int)code hold:(double)hold
 {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setImage:[UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
-    b.tintColor = UIColor.whiteColor;
-    b.backgroundColor = panel;
-    b.layer.cornerRadius = 28;
-    b.accessibilityLabel = label;
-    b.tag = code;
-    [b.widthAnchor constraintEqualToConstant:56].active = YES;
-    [b.heightAnchor constraintEqualToConstant:56].active = YES;
-    if (code < 0) [b addTarget:self action:@selector(showLog) forControlEvents:UIControlEventTouchUpInside];
-    else {
-        [b addTarget:self action:@selector(keyDown:) forControlEvents:UIControlEventTouchDown];
-        [b addTarget:self action:@selector(keyUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-    }
-    return b;
+    if (!qemu_ios_ui_ready()) return;
+    qemu_ios_ui_button(code, true);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ qemu_ios_ui_button(code, false); });
 }
-- (void)keyDown:(UIButton *)b { if (qemu_ios_ui_ready()) qemu_ios_ui_button((int)b.tag, true); }
-- (void)keyUp:(UIButton *)b { if (qemu_ios_ui_ready()) qemu_ios_ui_button((int)b.tag, false); }
+
+- (UIAction *)act:(NSString *)title symbol:(NSString *)sym run:(void (^)(void))run
+{
+    return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:sym] identifier:nil handler:^(UIAction *x) { run(); }];
+}
+
+/* The floating button, like AssistiveTouch: drag it anywhere, tap it for the panel. */
+- (void)drag:(UIPanGestureRecognizer *)g
+{
+    UIView *v = g.view, *p = v.superview;
+    CGPoint t = [g translationInView:p];
+    UIEdgeInsets in = p.safeAreaInsets;
+    CGFloat r = v.bounds.size.width / 2;
+    v.center = CGPointMake(MIN(MAX(v.center.x + t.x, in.left + r + 6), p.bounds.size.width - in.right - r - 6),
+                           MIN(MAX(v.center.y + t.y, in.top + r + 6), p.bounds.size.height - in.bottom - r - 6));
+    [g setTranslation:CGPointZero inView:p];
+    if (g.state == UIGestureRecognizerStateEnded) {
+        /* Snap to the nearer side, out of the way of the screen. */
+        CGFloat x = v.center.x < p.bounds.size.width / 2 ? in.left + r + 6 : p.bounds.size.width - in.right - r - 6;
+        [UIView animateWithDuration:.25 animations:^{ v.center = CGPointMake(x, v.center.y); v.alpha = .55; }];
+    }
+}
 
 - (void)openPhone
 {
@@ -440,29 +449,51 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     self.phone.backgroundColor = UIColor.blackColor;
     [self.view addSubview:self.phone];
     self.screen = [ScreenView new];
-    self.screen.backgroundColor = [UIColor colorWithWhite:.05 alpha:1];
+    self.screen.backgroundColor = UIColor.blackColor;
     self.screen.translatesAutoresizingMaskIntoConstraints = NO;
-    UIStackView *keys = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self key:@"power" code:QEMU_IOS_BUTTON_POWER label:L(@"Power", @"Питание")],
-        [self key:@"speaker.minus" code:QEMU_IOS_BUTTON_VOLUME_DOWN label:L(@"Volume down", @"Тише")],
-        [self key:@"circle.circle" code:QEMU_IOS_BUTTON_HOME label:L(@"Home", @"Домой")],
-        [self key:@"speaker.plus" code:QEMU_IOS_BUTTON_VOLUME_UP label:L(@"Volume up", @"Громче")],
-        [self key:@"doc.text" code:-1 label:L(@"Log", @"Журнал")] ]];
-    keys.distribution = UIStackViewDistributionEqualSpacing;
-    keys.translatesAutoresizingMaskIntoConstraints = NO;
     [self.phone addSubview:self.screen];
-    [self.phone addSubview:keys];
+    /* As large as fits, 2:3 like the iPhone 4's 640x960, in the middle of the safe area. */
     UILayoutGuide *g = self.phone.safeAreaLayoutGuide;
-    NSLayoutConstraint *wide = [self.screen.widthAnchor constraintEqualToAnchor:g.widthAnchor];
-    wide.priority = UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *w = [self.screen.widthAnchor constraintEqualToAnchor:g.widthAnchor];
+    NSLayoutConstraint *h = [self.screen.heightAnchor constraintEqualToAnchor:g.heightAnchor];
+    w.priority = h.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
-        wide, [self.screen.widthAnchor constraintLessThanOrEqualToAnchor:g.widthAnchor],
+        w, h, [self.screen.widthAnchor constraintLessThanOrEqualToAnchor:g.widthAnchor],
+        [self.screen.heightAnchor constraintLessThanOrEqualToAnchor:g.heightAnchor],
         [self.screen.heightAnchor constraintEqualToAnchor:self.screen.widthAnchor multiplier:1.5],
         [self.screen.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
-        [self.screen.topAnchor constraintGreaterThanOrEqualToAnchor:g.topAnchor constant:8],
-        [self.screen.bottomAnchor constraintEqualToAnchor:keys.topAnchor constant:-20],
-        [keys.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24], [keys.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24],
-        [keys.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12] ]];
+        [self.screen.centerYAnchor constraintEqualToAnchor:g.centerYAnchor] ]];
+
+    UIButton *fab = [UIButton buttonWithType:UIButtonTypeSystem];
+    fab.frame = CGRectMake(0, 0, 60, 60);
+    fab.layer.cornerRadius = 30;
+    fab.backgroundColor = [panel colorWithAlphaComponent:.9];
+    fab.layer.borderColor = [amber colorWithAlphaComponent:.6].CGColor;
+    fab.layer.borderWidth = 1.5;
+    fab.tintColor = amber;
+    [fab setImage:[UIImage systemImageNamed:@"hexagon.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    fab.accessibilityLabel = L(@"Controls", @"Управление");
+    fab.alpha = .55;
+    __weak VC *me = self;
+    fab.menu = [UIMenu menuWithTitle:@"iPhone 4" children:@[
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
+            [self act:L(@"Home", @"Домой") symbol:@"circle.circle" run:^{ [me press:QEMU_IOS_BUTTON_HOME hold:.12]; }],
+            [self act:L(@"Power", @"Питание") symbol:@"power" run:^{ [me press:QEMU_IOS_BUTTON_POWER hold:.12]; }],
+            [self act:L(@"Hold power (turn off)", @"Удерживать питание (выключить)") symbol:@"power.circle" run:^{ [me press:QEMU_IOS_BUTTON_POWER hold:4]; }] ]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
+            [self act:L(@"Volume up", @"Громче") symbol:@"speaker.plus" run:^{ [me press:QEMU_IOS_BUTTON_VOLUME_UP hold:.12]; }],
+            [self act:L(@"Volume down", @"Тише") symbol:@"speaker.minus" run:^{ [me press:QEMU_IOS_BUTTON_VOLUME_DOWN hold:.12]; }] ]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
+            [self act:L(@"Log", @"Журнал") symbol:@"doc.text" run:^{ [me showLog]; }],
+            [self act:L(@"Settings", @"Настройки") symbol:@"gearshape" run:^{ [me openSettings]; }] ]] ]];
+    fab.showsMenuAsPrimaryAction = YES;
+    [fab addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+    [self.phone addSubview:fab];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIEdgeInsets in = self.phone.safeAreaInsets;
+        fab.center = CGPointMake(self.phone.bounds.size.width - in.right - 36, self.phone.bounds.size.height - in.bottom - 36);
+    });
+
     qemu_ios_ui_attach(NULL, NULL);
     self.link = [CADisplayLink displayLinkWithTarget:self.screen selector:@selector(tick)];
     [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
