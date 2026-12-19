@@ -165,10 +165,15 @@ static void engine_start(NSArray<NSString *> *args)
 @interface ScreenView : UIView
 @property uint64_t serial;
 @property UITouch *finger;
+/* Moves wait for the next frame: one per frame is all the guest can use, and a 120 Hz screen
+ * would otherwise queue more than it can take, so a quick swipe ended long after the finger left. */
+@property bool movePending;
+@property CGPoint lastPoint;
 @end
 @implementation ScreenView
 - (void)tick
 {
+    [self flushMove];
     const void *px = NULL;
     int w = 0, h = 0;
     uint64_t s = self.serial;
@@ -186,15 +191,39 @@ static void engine_start(NSArray<NSString *> *args)
     CGColorSpaceRelease(cs);
     CGDataProviderRelease(p);
 }
-- (void)send:(UITouch *)t phase:(int)phase
+- (void)sendPoint:(CGPoint)p phase:(int)phase
 {
     if (!qemu_ios_ui_ready()) return;
-    CGPoint p = [t locationInView:self];
     qemu_ios_ui_touch(0, phase, MIN(MAX(p.x / self.bounds.size.width, 0), 1), MIN(MAX(p.y / self.bounds.size.height, 0), 1));
 }
-- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (!self.finger) { self.finger = ts.anyObject; [self send:self.finger phase:QEMU_IOS_TOUCH_BEGIN]; } }
-- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (self.finger && [ts containsObject:self.finger]) [self send:self.finger phase:QEMU_IOS_TOUCH_UPDATE]; }
-- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (self.finger && [ts containsObject:self.finger]) { [self send:self.finger phase:QEMU_IOS_TOUCH_END]; self.finger = nil; } }
+- (void)flushMove
+{
+    if (!self.movePending) return;
+    self.movePending = false;
+    [self sendPoint:self.lastPoint phase:QEMU_IOS_TOUCH_UPDATE];
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
+{
+    if (self.finger) return;
+    self.finger = ts.anyObject;
+    self.lastPoint = [self.finger locationInView:self];
+    [self sendPoint:self.lastPoint phase:QEMU_IOS_TOUCH_BEGIN];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
+{
+    if (!self.finger || ![ts containsObject:self.finger]) return;
+    self.lastPoint = [self.finger locationInView:self];
+    self.movePending = true;
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
+{
+    if (!self.finger || ![ts containsObject:self.finger]) return;
+    CGPoint p = [self.finger locationInView:self];
+    if (!CGPointEqualToPoint(p, self.lastPoint)) { self.lastPoint = p; self.movePending = true; }
+    [self flushMove];
+    [self sendPoint:p phase:QEMU_IOS_TOUCH_END];
+    self.finger = nil;
+}
 - (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self touchesEnded:ts withEvent:e]; }
 @end
 
@@ -254,6 +283,8 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 @implementation VC
 - (BOOL)prefersStatusBarHidden { return self.phone != nil; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.phone != nil; }
+/* Swipes that start at an edge belong to iOS 6, not to iOS 27. */
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return self.phone ? UIRectEdgeAll : UIRectEdgeNone; }
 
 - (UIButton *)button:(NSString *)title filled:(BOOL)filled action:(SEL)a
 {
@@ -499,6 +530,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self setNeedsStatusBarAppearanceUpdate];
     [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
     engine_ended = ^(int code) {
         [NSFileManager.defaultManager removeItemAtPath:docs(@".running") error:nil];
         [self.link invalidate];
@@ -651,6 +683,15 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 }
 @end
 
+/* Lets the screen controller decide the status bar, home indicator and edge swipes. */
+@interface HexNav : UINavigationController
+@end
+@implementation HexNav
+- (UIViewController *)childViewControllerForStatusBarHidden { return self.topViewController; }
+- (UIViewController *)childViewControllerForHomeIndicatorAutoHidden { return self.topViewController; }
+- (UIViewController *)childViewControllerForScreenEdgesDeferringSystemGestures { return self.topViewController; }
+@end
+
 @interface App : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
@@ -662,7 +703,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     panel = [UIColor colorWithRed:.13 green:.16 blue:.31 alpha:1];
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[VC new]];
+    UINavigationController *nav = [[HexNav alloc] initWithRootViewController:[VC new]];
     nav.view.tintColor = amber;
     UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
     [ap configureWithTransparentBackground];
