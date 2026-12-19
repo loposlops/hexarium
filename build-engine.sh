@@ -37,7 +37,7 @@ step pixman M "$W/pixman" -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlib
 step fetch-nettle get https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz nettle.tgz nettle
 nettle(){ ( cd "$W/nettle" && CC="$CLANG $T" CC_FOR_BUILD="$(xcrun --sdk macosx --find clang) -isysroot $(xcrun --sdk macosx --show-sdk-path)" \
   ./configure --host=aarch64-apple-darwin --prefix="$P" --libdir="$P/lib" --disable-shared --enable-static --enable-mini-gmp \
-  --disable-documentation --disable-openssl --disable-assembler && make -j"$(sysctl -n hw.ncpu)" && make install ) }
+  --disable-documentation --disable-openssl --enable-arm64-crypto && make -j"$(sysctl -n hw.ncpu)" && make install ) }
 step nettle nettle
 
 # Pinned, so a build only changes when we decide to update the engine
