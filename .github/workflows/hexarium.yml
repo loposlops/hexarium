@@ -11,15 +11,18 @@ concurrency:
 # Intel Macs cross-compile for iPhone just as well and have a much shorter queue
 jobs:
   engine:
+    needs: angle
     runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: angle, path: out/angle }
       - id: cache
         uses: actions/cache@v4
         with:
           path: out/engine
-          key: engine-${{ hashFiles('build-engine.sh', 'scripts/patch-engine.py', 'compat/**', 'tests/**') }}
+          key: engine-${{ hashFiles('build-engine.sh', 'build-angle.sh', 'scripts/patch-engine.py', 'compat/**', 'tests/**') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -50,7 +53,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: angle, path: "out/angle" }
   app:
-    needs: [engine, angle]
+    needs: [angle, engine]
     if: ${{ !cancelled() && needs.engine.result == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 30

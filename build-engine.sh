@@ -39,7 +39,17 @@ ENGINE=caccc2bd009c066718695ef20ac83e3541c45fcb   # Chestnut's engine: it reads 
 fetch_engine(){ git init -q "$W/qemu" && git -C "$W/qemu" fetch --depth 1 https://github.com/blake-lucas/qemu-ios "$ENGINE" && git -C "$W/qemu" checkout -q FETCH_HEAD; }
 step fetch-engine fetch_engine
 step patch-engine python3 "$ROOT/scripts/patch-engine.py" "$W/qemu"
-# Graphics: the engine draws with the phone's own OpenGL ES (EAGL).
+# Graphics go through ANGLE (OpenGL ES on top of Metal): the engine's own iOS OpenGL ES path does not build.
+# ANGLE must be built first (build-angle.sh, out/angle); the engine links its libraries and the app ships them.
+ANGLE=3d5feae4378fee3404431223d908446041348761
+angle_prefix(){ (
+  git init -q "$W/angle" && cd "$W/angle" && git sparse-checkout set include && git fetch -q --depth 1 --filter=blob:none https://github.com/google/angle "$ANGLE" && git checkout -q FETCH_HEAD
+  mkdir -p out/ltm-metal
+  cp "$ROOT/out/angle/libEGL.framework/libEGL" out/ltm-metal/libEGL.dylib
+  cp "$ROOT/out/angle/libGLESv2.framework/libGLESv2" out/ltm-metal/libGLESv2.dylib
+  ls -l out/ltm-metal
+) }
+step angle angle_prefix
 # Upstream adds a macOS icon with Rez and signs for macOS here. An iOS binary needs neither, so just copy it.
 cat > "$W/qemu/scripts/entitlement.sh" <<'C'
 #!/bin/sh
@@ -50,7 +60,7 @@ chmod +x "$W/qemu/scripts/entitlement.sh"
 git -C "$W/qemu" rev-parse HEAD > "$LOG/engine-commit.txt"
 cfg(){ mkdir -p "$W/qemu/build" && cd "$W/qemu/build" && CC="$CLANG $T" CXX="$CXX $T" OBJCC="$CLANG $T" AR="$(xcrun --find ar)" RANLIB="$(xcrun --find ranlib)" STRIP="$(xcrun --find strip)" NM="$(xcrun --find nm)" \
   ../configure --cross-prefix="" --cpu=aarch64 --host-cc=cc --target-list=arm-softmmu --without-default-features --enable-system --enable-tcg --enable-slirp --enable-pixman --enable-fdt=internal \
-  --disable-slirp-smbd --disable-cocoa --disable-coreaudio --disable-hvf --disable-vmnet --disable-tools --disable-guest-agent --disable-docs --disable-werror --with-coroutine=sigaltstack --audio-drv-list= \
+  --disable-slirp-smbd --disable-cocoa --disable-coreaudio --disable-hvf --disable-vmnet --disable-tools --disable-guest-agent --disable-docs --disable-werror --with-coroutine=sigaltstack --audio-drv-list= -Dltm_angle_prefix="$W/angle" \
   --extra-cflags="-I$ROOT/compat -I$P/include" --extra-ldflags="-L$P/lib"; }
 try(){ cfg && return; echo "---- meson log"; tail -150 "$W/qemu/build/meson-logs/meson-log.txt"; return 1; }
 step configure try
