@@ -82,6 +82,13 @@ sub("hw/arm/gles-host.c",
     ("#else\nextern bool gles_host_a6;\n#endif\n#define gles_a6 gles_host_a6",
      "#else\nbool gles_host_a6;\n\nvoid gles_host_set_a6(bool on)\n{\n    gles_host_a6 = on;\n}\n#endif\n#define gles_a6 gles_host_a6"))
 
+# Games: the ANGLE renderer above speaks ES 1.1 only and refuses ES 2.0 contexts. The engine's native-ES
+# renderer (made for Android's EGL, with a desktop variant) gives the guest ES 1.1 and 2.0 alike, and ANGLE
+# is an EGL with both, so build that one over ANGLE instead.
+sub("meson.build",
+    ("compile_args: ['-DGLES_HOST_ANGLE=1', '-I' + angle_prefix / 'include']",
+     "compile_args: ['-DGLES_HOST_EGL=1', '-DGLES_HOST_EGL_ES=1', '-I' + angle_prefix / 'include']"))
+
 # The library script is written for macOS. "-undefined dynamic_lookup" would also hide missing symbols.
 sub("contrib/macos-app/make-dylib-macos.sh",
     ("    -mmacosx-version-min=12.0\n", "    $HEX_CFLAGS\n"),
