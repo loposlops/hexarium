@@ -20,10 +20,14 @@
 | Этап | Состояние |
 | --- | --- |
 | Сборка движка под iPhone (arm64) | ✅ готово |
-| Приложение: экран, касания, «Домой» и питание, выбор прошивки | 🚧 в работе |
-| JIT через StikDebug на iOS 27 (iPhone 17 Pro Max) | ✅ проверен |
-| Загрузка iOS 6 до рабочего стола | ⏳ позже |
-| Звук, Wi-Fi, старые приложения | ⏳ позже |
+| JIT через StikDebug (проверен на iOS 27, есть поддержка iOS 17.4–18) | ✅ проверен |
+| Приложение: экран, касания, плавающая кнопка-меню, выбор прошивки, настройки | ✅ готово |
+| iOS 6.1.3 загружается до рабочего стола, работают Настройки и Cydia | ✅ проверено |
+| Wi-Fi (сеть внутри iOS 6) | ✅ работает |
+| Буфер обмена между iPhone и iOS 6, общая папка (iFile) | 🧪 проверяется |
+| OpenGL ES 2.0 для игр | 🧪 проверяется (0.8) |
+| Установка IPA из приложения | ⏳ позже |
+| Звук | ⏳ позже |
 
 ## Как это устроено
 
@@ -62,6 +66,7 @@ bash build-engine.sh
 | [UTM](https://github.com/utmapp/UTM) | участники UTM | пример сборки QEMU под iOS | Apache-2.0 |
 | [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) | участники libslirp | сеть | BSD-3-Clause |
 | [ANGLE](https://github.com/google/angle) | авторы ANGLE | OpenGL ES поверх Metal | BSD-3-Clause |
+| [Nettle](https://www.lysator.liu.se/~nisse/nettle/) | Niels Möller и участники | шифрование памяти iPhone 4 | LGPL-3.0-or-later / GPL-2.0-or-later |
 | [GLib](https://gitlab.gnome.org/GNOME/glib) | проект GNOME | системная библиотека | LGPL-2.1-or-later |
 | [Pixman](https://www.pixman.org) | участники Pixman | работа с картинкой | MIT |
 

@@ -20,10 +20,14 @@ It is not a theme or a recreated interface. The app contains an emulated iPhone 
 | Stage | State |
 | --- | --- |
 | Engine builds for iPhone (arm64) | ✅ done |
-| App: screen, touch, Home and power buttons, firmware picker | 🚧 in progress |
-| JIT through StikDebug on iOS 27 (iPhone 17 Pro Max) | ✅ tested |
-| iOS 6 boots to the Home Screen | ⏳ later |
-| Sound, Wi-Fi, old apps | ⏳ later |
+| JIT through StikDebug (iOS 27 tested, iOS 17.4–18 supported) | ✅ tested |
+| App: screen, touch, floating button menu, firmware picker, settings | ✅ done |
+| iOS 6.1.3 boots to the Home Screen, Settings and Cydia work | ✅ tested |
+| Wi-Fi (network inside iOS 6) | ✅ works |
+| Clipboard between iPhone and iOS 6, shared folder (iFile) | 🧪 testing |
+| OpenGL ES 2.0 for games | 🧪 testing (0.8) |
+| Installing IPA from the app | ⏳ later |
+| Sound | ⏳ later |
 
 ## How it works
 
@@ -62,6 +66,7 @@ Apple firmware is **not included and never will be**: it belongs to Apple. Pleas
 | [UTM](https://github.com/utmapp/UTM) | UTM contributors | reference for building QEMU for iOS | Apache-2.0 |
 | [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) | libslirp contributors | networking | BSD-3-Clause |
 | [ANGLE](https://github.com/google/angle) | The ANGLE Project Authors | OpenGL ES on top of Metal | BSD-3-Clause |
+| [Nettle](https://www.lysator.liu.se/~nisse/nettle/) | Niels Möller and contributors | encryption of the iPhone 4 storage | LGPL-3.0-or-later / GPL-2.0-or-later |
 | [GLib](https://gitlab.gnome.org/GNOME/glib) | the GNOME Project | system library | LGPL-2.1-or-later |
 | [Pixman](https://www.pixman.org) | Pixman contributors | image handling | MIT |
 
