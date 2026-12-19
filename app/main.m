@@ -533,7 +533,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     return @[
         @[ @"Hexarium", @[ L(@"Version", @"Версия"), version(), @"" ], @[ L(@"Check for updates", @"Проверить обновления"), @"", @"checkUpdates" ],
            @[ L(@"Project on GitHub", @"Проект на GitHub"), @"", @"openRepo" ] ],
-        @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA", @"Установить IPA"), L(@"after iOS 6 boots", @"когда загрузится iOS 6"), @"" ] ],
+        @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA", @"Установить IPA"), L(@"soon", @"скоро"), @"" ] ],
         @[ @"iPhone 4", @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
         @[ L(@"Diagnostics", @"Диагностика"), @[ L(@"Log", @"Журнал"), @"", @"log" ], @[ L(@"Test the engine", @"Проверить движок"), @"", @"test" ] ],
     ];
