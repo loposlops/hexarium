@@ -8,3 +8,10 @@ bool qemu_ios_ui_frame(const void **p, int *w, int *h, uint64_t *s) { return fal
 void qemu_ios_ui_touch(int s, int p, double x, double y) {}
 void qemu_ios_ui_button(int b, bool d) {}
 void qemu_ios_set_foreground(bool f) {}
+bool qemu_ios_agent_request(const char *r) { return false; }
+void qemu_ios_agent_cancel(const char *id) {}
+char *qemu_ios_agent_result(void) { return 0; }
+void qemu_ios_agent_free_result(char *r) {}
+int qemu_ios_agent_status(void) { return 0; }
+void qemu_ios_ui_paste(const char *t) {}
+char *qemu_ios_ui_guest_pasteboard(uint64_t *s) { return 0; }

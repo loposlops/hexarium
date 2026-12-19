@@ -160,6 +160,158 @@ static void engine_start(NSArray<NSString *> *args)
     pthread_create(&t, &at, engine_thread, (void *)CFBridgingRetain(all));
 }
 
+/* ------------------------------------------------- guest agent, clipboard, shared folder */
+
+/* From the engine (contrib/macos-app/qemu-macos-extras.h): the agent inside Chestnut's iOS 6 and its pasteboard. */
+extern bool qemu_ios_agent_request(const char *request);
+extern void qemu_ios_agent_cancel(const char *id);
+extern char *qemu_ios_agent_result(void);
+extern void qemu_ios_agent_free_result(char *result);
+extern int qemu_ios_agent_status(void);
+extern void qemu_ios_ui_paste(const char *utf8);
+extern char *qemu_ios_ui_guest_pasteboard(uint64_t *serial);
+
+static dispatch_queue_t agent_queue;
+static unsigned agent_seq;
+static NSString *const guest_shared = @"/var/mobile/Media/Hexarium";
+
+/* One request to the agent, run on agent_queue: "id op args\n<base64 body>" in, "id status\n<base64 body>" out. */
+static NSData *agent_call(NSString *op, NSString *arg, NSData *body, int *status)
+{
+    *status = -1000;
+    if (qemu_ios_agent_status() != 1) return nil;
+    NSString *ident = [NSString stringWithFormat:@"hexarium-%u", ++agent_seq];
+    NSString *req = [NSString stringWithFormat:@"%@ %@%@\n%@", ident, op, arg.length ? [@" " stringByAppendingString:arg] : @"",
+                     [body ?: [NSData data] base64EncodedStringWithOptions:0]];
+    if (!qemu_ios_agent_request(req.UTF8String)) { *status = -1001; return nil; }
+    for (int i = 0; i < 3000; i++) {           /* 60 s */
+        char *raw = qemu_ios_agent_result();
+        if (!raw) { usleep(20000); continue; }
+        NSString *reply = [NSString stringWithUTF8String:raw];
+        qemu_ios_agent_free_result(raw);
+        NSRange nl = [reply rangeOfString:@"\n"], sp = [reply rangeOfString:@" "];
+        if (nl.location == NSNotFound || sp.location == NSNotFound || sp.location > nl.location) continue;
+        if (![[reply substringToIndex:sp.location] isEqual:ident]) continue;
+        *status = [[reply substringWithRange:NSMakeRange(sp.location + 1, nl.location - sp.location - 1)] intValue];
+        return [[NSData alloc] initWithBase64EncodedString:[reply substringFromIndex:nl.location + 1] options:NSDataBase64DecodingIgnoreUnknownCharacters] ?: [NSData data];
+    }
+    qemu_ios_agent_cancel(ident.UTF8String);
+    *status = -1002;
+    return nil;
+}
+static NSData *agent_spawn(NSArray<NSString *> *argv, int *status)
+{
+    NSMutableData *b = [NSMutableData data];
+    for (NSString *a in argv) [b appendBytes:a.UTF8String length:strlen(a.UTF8String) + 1];
+    return agent_call(@"spawn", nil, b, status);
+}
+static void slog(NSString *s) { fprintf(stderr, "[shared] %s\n", s.UTF8String); }
+
+/* Two-way sync of Documents/Shared with /var/mobile/Media/Hexarium. The newer change wins; deletions stay put. */
+static NSString *sig(unsigned long long size, double mtime) { return [NSString stringWithFormat:@"%llu:%lld", size, (long long)mtime]; }
+static void shared_sync(void)
+{
+    static bool ready, noFind;
+    int st;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *host = docs(@"Shared"), *statePath = docs(@".shared-state.plist");
+    [fm createDirectoryAtPath:host withIntermediateDirectories:YES attributes:nil error:nil];
+    if (!ready) {
+        agent_spawn(@[ @"/bin/mkdir", @"-p", guest_shared ], &st);
+        if (st != 0) return;
+        agent_call(@"chown", [@"501 501 " stringByAppendingString:guest_shared], nil, &st);
+        ready = true;
+        slog(@"guest folder ready");
+    }
+    /* What iOS 6 holds */
+    NSMutableDictionary *G = [NSMutableDictionary dictionary];
+    if (!noFind) {
+        NSData *out = agent_spawn(@[ @"/usr/bin/find", guest_shared, @"-type", @"f", @"-printf", @"%s %T@ %P\n" ], &st);
+        if (st != 0) { noFind = true; slog([NSString stringWithFormat:@"no GNU find in iOS 6 (%d): only iPhone -> iOS 6", st]); }
+        else for (NSString *l in [[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"]) {
+            NSArray *p = [l componentsSeparatedByString:@" "];
+            if (p.count < 3) continue;
+            NSString *rel = [[p subarrayWithRange:NSMakeRange(2, p.count - 2)] componentsJoinedByString:@" "];
+            G[rel] = sig([p[0] longLongValue], [p[1] doubleValue]);
+        }
+    }
+    /* What this phone holds */
+    NSMutableDictionary *H = [NSMutableDictionary dictionary];
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:host];
+    for (NSString *rel in en) {
+        NSDictionary *a = en.fileAttributes;
+        if (![a.fileType isEqual:NSFileTypeRegular] || [rel.lastPathComponent hasPrefix:@"."]) continue;
+        H[rel] = sig(a.fileSize, a.fileModificationDate.timeIntervalSince1970);
+    }
+    NSMutableDictionary *S = [[NSDictionary dictionaryWithContentsOfFile:statePath] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableSet *all = [NSMutableSet setWithArray:H.allKeys];
+    [all addObjectsFromArray:G.allKeys];
+    bool changed = false;
+    for (NSString *rel in all) {
+        NSString *hs = H[rel], *gs = G[rel];
+        NSMutableDictionary *rec = [S[rel] mutableCopy] ?: [NSMutableDictionary dictionary];
+        bool hostNew = hs && ![rec[@"h"] isEqual:hs];
+        bool guestNew = gs && ![rec[@"g"] isEqual:gs] && ![rec[@"g"] isEqual:@"?"];
+        if ([rec[@"g"] isEqual:@"?"] && gs) { rec[@"g"] = gs; S[rel] = rec; changed = true; }
+        if (hostNew && (!guestNew || [hs componentsSeparatedByString:@":"][1].longLongValue >= [gs componentsSeparatedByString:@":"][1].longLongValue)) {
+            NSString *gp = [guest_shared stringByAppendingPathComponent:rel];
+            NSData *d = [NSData dataWithContentsOfFile:[host stringByAppendingPathComponent:rel] options:NSDataReadingMappedIfSafe error:nil];
+            if (!d) continue;
+            agent_spawn(@[ @"/bin/mkdir", @"-p", gp.stringByDeletingLastPathComponent ], &st);
+            const NSUInteger chunk = 256 << 10;
+            NSUInteger off = 0;
+            do {
+                NSUInteger n = MIN(chunk, d.length - off);
+                agent_call(@"putpart", [NSString stringWithFormat:@"%lu %d 0644 %@", (unsigned long)off, off + n >= d.length ? 1 : 0, gp],
+                           [d subdataWithRange:NSMakeRange(off, n)], &st);
+                off += n;
+            } while (st == 0 && off < d.length);
+            if (st != 0) { slog([NSString stringWithFormat:@"put %@ failed: %d", rel, st]); continue; }
+            agent_call(@"chown", [@"501 501 " stringByAppendingString:gp], nil, &st);
+            rec[@"h"] = hs; rec[@"g"] = @"?"; S[rel] = rec; changed = true;
+            slog([@"-> iOS 6: " stringByAppendingString:rel]);
+        } else if (guestNew) {
+            NSString *gp = [guest_shared stringByAppendingPathComponent:rel], *hp = [host stringByAppendingPathComponent:rel];
+            unsigned long long size = [[gs componentsSeparatedByString:@":"][0] longLongValue];
+            NSMutableData *d = [NSMutableData data];
+            const unsigned long long chunk = 512 << 10;
+            st = 0;
+            while (st == 0 && d.length < size) {
+                NSData *part = agent_call(@"getrange", [NSString stringWithFormat:@"%lu %llu %@", (unsigned long)d.length, MIN(chunk, size - d.length), gp], nil, &st);
+                if (st != 0 || !part.length) break;
+                [d appendData:part];
+            }
+            if (st != 0 || d.length != size) { slog([NSString stringWithFormat:@"get %@ failed: %d", rel, st]); continue; }
+            [fm createDirectoryAtPath:hp.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            if (![d writeToFile:hp atomically:YES]) continue;
+            double mt = [[gs componentsSeparatedByString:@":"][1] doubleValue];
+            [fm setAttributes:@{ NSFileModificationDate: [NSDate dateWithTimeIntervalSince1970:mt] } ofItemAtPath:hp error:nil];
+            rec[@"h"] = sig(size, mt); rec[@"g"] = gs; S[rel] = rec; changed = true;
+            slog([@"<- iOS 6: " stringByAppendingString:rel]);
+        }
+    }
+    if (changed) [S writeToFile:statePath atomically:YES];
+}
+
+/* Started once iPhone 4 runs: the shared folder every few seconds, iOS 6's copies to this phone's pasteboard. */
+static void services_start(void)
+{
+    agent_queue = dispatch_queue_create("hexarium.agent", DISPATCH_QUEUE_SERIAL);
+    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, agent_queue);
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), 5 * NSEC_PER_SEC, NSEC_PER_SEC);
+    dispatch_source_set_event_handler(t, ^{ @autoreleasepool { if (qemu_ios_ui_ready()) shared_sync(); } });
+    dispatch_resume(t);
+    static dispatch_source_t keep; keep = t;
+    static uint64_t pb;
+    [NSTimer scheduledTimerWithTimeInterval:.7 repeats:YES block:^(NSTimer *x) {
+        if (!qemu_ios_ui_ready()) return;
+        char *text = qemu_ios_ui_guest_pasteboard(&pb);
+        if (!text) return;
+        UIPasteboard.generalPasteboard.string = [NSString stringWithUTF8String:text] ?: @"";
+        free(text);
+    }];
+}
+
 /* -------------------------------------------------------------------- screen */
 
 @interface ScreenView : UIView
@@ -437,6 +589,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             if (!a) { self.start.enabled = YES; [self say:L(@"Could not prepare the storage", @"Не получилось подготовить память") detail:e.localizedDescription]; return; }
             [self openPhone];
             [self begin:a];
+            services_start();
         });
     });
 }
@@ -515,6 +668,11 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             [self act:L(@"Volume up", @"Громче") symbol:@"speaker.plus" run:^{ [me press:QEMU_IOS_BUTTON_VOLUME_UP hold:.12]; }],
             [self act:L(@"Volume down", @"Тише") symbol:@"speaker.minus" run:^{ [me press:QEMU_IOS_BUTTON_VOLUME_DOWN hold:.12]; }] ]],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
+            [self act:L(@"Paste text from iPhone", @"Вставить текст с iPhone") symbol:@"doc.on.clipboard" run:^{
+                NSString *t = UIPasteboard.generalPasteboard.string;
+                if (t.length && qemu_ios_ui_ready()) qemu_ios_ui_paste(t.UTF8String);
+            }],
+            [self act:L(@"Shared folder", @"Общая папка") symbol:@"folder" run:^{ [me openShared]; }],
             [self act:L(@"Log", @"Журнал") symbol:@"doc.text" run:^{ [me showLog]; }],
             [self act:L(@"Settings", @"Настройки") symbol:@"gearshape" run:^{ [me openSettings]; }] ]] ]];
     fab.showsMenuAsPrimaryAction = YES;
@@ -579,6 +737,13 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     });
 }
 
+- (void)openShared
+{
+    [NSFileManager.defaultManager createDirectoryAtPath:docs(@"Shared") withIntermediateDirectories:YES attributes:nil error:nil];
+    [UIApplication.sharedApplication openURL:[NSURL URLWithString:[@"shareddocuments://" stringByAppendingString:[docs(@"Shared") stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet]]]
+                                     options:@{} completionHandler:nil];
+}
+
 - (void)openSettings
 {
     Settings *st = [Settings new];
@@ -609,7 +774,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
         @[ @"Hexarium", @[ L(@"Version", @"Версия"), version(), @"" ], @[ L(@"Check for updates", @"Проверить обновления"), @"", @"checkUpdates" ],
            @[ L(@"Project on GitHub", @"Проект на GitHub"), @"", @"openRepo" ] ],
         @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA", @"Установить IPA"), L(@"soon", @"скоро"), @"" ] ],
-        @[ @"iPhone 4", @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
+        @[ @"iPhone 4", @[ L(@"Shared folder", @"Общая папка"), @"", @"shared" ], @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
         @[ L(@"Diagnostics", @"Диагностика"), @[ L(@"Log", @"Журнал"), @"", @"log" ], @[ L(@"Test the engine", @"Проверить движок"), @"", @"test" ] ],
     ];
 }
@@ -624,8 +789,8 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return self.rows[s][0]; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s
 {
-    if (s == 2) return L(@"Erasing returns iPhone 4 to the state the firmware folder was prepared in: everything done inside iOS 6 is lost. The firmware itself stays.",
-                         @"Стирание возвращает iPhone 4 в то состояние, в котором была подготовлена папка с прошивкой: всё, что сделано внутри iOS 6, пропадёт. Сама прошивка остаётся.");
+    if (s == 2) return L(@"The shared folder is Files › Hexarium › Shared here and /var/mobile/Media/Hexarium in iOS 6 (iFile). Erasing returns iPhone 4 to the state the firmware folder was prepared in: everything done inside iOS 6 is lost. The firmware itself stays.",
+                         @"Общая папка: здесь «Файлы» › Hexarium › Shared, в iOS 6 – /var/mobile/Media/Hexarium (видно в iFile). Стирание возвращает iPhone 4 в то состояние, в котором была подготовлена папка с прошивкой: всё, что сделано внутри iOS 6, пропадёт. Сама прошивка остаётся.");
     if (s == 1) return L(@"Installing apps needs a running iOS 6, so it comes once iOS 6 boots in Hexarium.", @"Для установки нужна запущенная iOS 6, поэтому она появится, когда iOS 6 загрузится в Hexarium.");
     return nil;
 }
@@ -648,6 +813,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     if (!a.length || (engine_used && ([a isEqual:@"erase"] || [a isEqual:@"test"]))) return;
     VC *o = self.owner;
     if ([a isEqual:@"log"]) [self.navigationController pushViewController:[LogController new] animated:YES];
+    else if ([a isEqual:@"shared"]) [o performSelector:@selector(openShared)];
     else if ([a isEqual:@"openRepo"]) [UIApplication.sharedApplication openURL:[NSURL URLWithString:repo] options:@{} completionHandler:nil];
     else if ([a isEqual:@"checkUpdates"]) [self checkUpdates:[t cellForRowAtIndexPath:ip]];
     else if ([a isEqual:@"erase"]) [self dismissViewControllerAnimated:YES completion:^{ [o performSelector:@selector(eraseState)]; }];
