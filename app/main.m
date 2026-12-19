@@ -316,13 +316,98 @@ static void services_start(void)
 
 @interface ScreenView : UIView
 @property uint64_t serial;
-@property UITouch *finger;
-/* Moves wait for the next frame: one per frame is all the guest can use, and a 120 Hz screen
- * would otherwise queue more than it can take, so a quick swipe ended long after the finger left. */
-@property bool movePending;
-@property CGPoint lastPoint;
+/* Fingers, by the id the guest knows them under. Moves wait for the next frame (one per frame is all the
+ * guest can use); a press or release goes at once, with the moves of the other fingers. A release the
+ * engine could not take is kept and sent again, so a finger can never stay down in iOS 6. */
+@property NSMapTable<UITouch *, NSNumber *> *ids;
+@property NSMutableDictionary<NSNumber *, NSValue *> *moves;
+@property NSMutableArray<NSData *> *retry;
+@property uint32_t nextId;
+@property uint64_t inputId, lastStamp;
 @end
 @implementation ScreenView
+- (instancetype)initWithFrame:(CGRect)f
+{
+    if ((self = [super initWithFrame:f])) {
+        self.multipleTouchEnabled = YES;
+        self.ids = [NSMapTable strongToStrongObjectsMapTable];
+        self.moves = [NSMutableDictionary dictionary];
+        self.retry = [NSMutableArray array];
+    }
+    return self;
+}
+- (QemuIosPortableContact)contact:(uint32_t)i phase:(uint32_t)ph at:(CGPoint)p
+{
+    QemuIosPortableContact c = {sizeof(c), 1, i, ph,
+        MIN(MAX(p.x / self.bounds.size.width, 0), 1), MIN(MAX(p.y / self.bounds.size.height, 0), 1)};
+    return c;
+}
+- (bool)send:(NSData *)batch
+{
+    if (!qemu_ios_ui_ready()) return true;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now <= self.lastStamp) now = self.lastStamp + 1;
+    self.lastStamp = now;
+    int r = qemu_ios_portable_touch(++_inputId, now, batch.bytes, batch.length / sizeof(QemuIosPortableContact));
+    return r == QEMU_IOS_QUEUED || r == QEMU_IOS_OK;
+}
+/* Sends the waiting moves plus `extra` (presses and releases) as one batch. */
+- (void)flushWith:(NSData *)extra
+{
+    NSMutableData *b = [NSMutableData data];
+    NSMutableSet *inExtra = [NSMutableSet set];
+    const QemuIosPortableContact *e = extra.bytes;
+    for (size_t i = 0; i < extra.length / sizeof(*e); i++) [inExtra addObject:@(e[i].contact_id)];
+    for (NSNumber *k in self.moves) {
+        if ([inExtra containsObject:k]) continue;
+        QemuIosPortableContact c = [self contact:k.unsignedIntValue phase:QEMU_IOS_TOUCH_UPDATE at:self.moves[k].CGPointValue];
+        [b appendBytes:&c length:sizeof(c)];
+    }
+    [self.moves removeAllObjects];
+    if (extra) [b appendData:extra];
+    if (!b.length) return;
+    if (![self send:b] && extra) [self.retry addObject:extra];
+}
+- (void)flushMove
+{
+    NSArray *again = [self.retry copy];
+    [self.retry removeAllObjects];
+    for (NSData *d in again) if (![self send:d]) [self.retry addObject:d];
+    [self flushWith:nil];
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
+{
+    NSMutableData *b = [NSMutableData data];
+    for (UITouch *t in ts) {
+        if ([self.ids objectForKey:t] || self.ids.count >= 5) continue;
+        uint32_t i = ++_nextId;
+        [self.ids setObject:@(i) forKey:t];
+        QemuIosPortableContact c = [self contact:i phase:QEMU_IOS_TOUCH_BEGIN at:[t locationInView:self]];
+        [b appendBytes:&c length:sizeof(c)];
+    }
+    if (b.length) [self flushWith:b];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
+{
+    for (UITouch *t in ts) {
+        NSNumber *i = [self.ids objectForKey:t];
+        if (i) self.moves[i] = [NSValue valueWithCGPoint:[t locationInView:self]];
+    }
+}
+- (void)finish:(NSSet<UITouch *> *)ts phase:(uint32_t)ph
+{
+    NSMutableData *b = [NSMutableData data];
+    for (UITouch *t in ts) {
+        NSNumber *i = [self.ids objectForKey:t];
+        if (!i) continue;
+        [self.ids removeObjectForKey:t];
+        QemuIosPortableContact c = [self contact:i.unsignedIntValue phase:ph at:[t locationInView:self]];
+        [b appendBytes:&c length:sizeof(c)];
+    }
+    if (b.length) [self flushWith:b];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self finish:ts phase:QEMU_IOS_TOUCH_END]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self finish:ts phase:QEMU_IOS_TOUCH_END]; }
 - (void)tick
 {
     [self flushMove];
@@ -343,40 +428,6 @@ static void services_start(void)
     CGColorSpaceRelease(cs);
     CGDataProviderRelease(p);
 }
-- (void)sendPoint:(CGPoint)p phase:(int)phase
-{
-    if (!qemu_ios_ui_ready()) return;
-    qemu_ios_ui_touch(0, phase, MIN(MAX(p.x / self.bounds.size.width, 0), 1), MIN(MAX(p.y / self.bounds.size.height, 0), 1));
-}
-- (void)flushMove
-{
-    if (!self.movePending) return;
-    self.movePending = false;
-    [self sendPoint:self.lastPoint phase:QEMU_IOS_TOUCH_UPDATE];
-}
-- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
-{
-    if (self.finger) return;
-    self.finger = ts.anyObject;
-    self.lastPoint = [self.finger locationInView:self];
-    [self sendPoint:self.lastPoint phase:QEMU_IOS_TOUCH_BEGIN];
-}
-- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
-{
-    if (!self.finger || ![ts containsObject:self.finger]) return;
-    self.lastPoint = [self.finger locationInView:self];
-    self.movePending = true;
-}
-- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e
-{
-    if (!self.finger || ![ts containsObject:self.finger]) return;
-    CGPoint p = [self.finger locationInView:self];
-    if (!CGPointEqualToPoint(p, self.lastPoint)) { self.lastPoint = p; self.movePending = true; }
-    [self flushMove];
-    [self sendPoint:p phase:QEMU_IOS_TOUCH_END];
-    self.finger = nil;
-}
-- (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self touchesEnded:ts withEvent:e]; }
 @end
 
 /* ---------------------------------------------------------------------- logs */
