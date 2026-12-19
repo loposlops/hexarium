@@ -52,7 +52,7 @@ step patch-engine python3 "$ROOT/scripts/patch-engine.py" "$W/qemu"
 # ANGLE must be built first (build-angle.sh, out/angle); the engine links its libraries and the app ships them.
 ANGLE=3d5feae4378fee3404431223d908446041348761
 angle_prefix(){ (
-  git init -q "$W/angle" && cd "$W/angle" && git sparse-checkout set include && git fetch -q --depth 1 --filter=blob:none https://github.com/google/angle "$ANGLE" && git checkout -q FETCH_HEAD
+  for try in 1 2 3 4; do rm -rf "$W/angle"; git init -q "$W/angle" && cd "$W/angle" && git sparse-checkout set include && git fetch -q --depth 1 --filter=blob:none https://github.com/google/angle "$ANGLE" && git checkout -q FETCH_HEAD && [ -f include/GLES/gl.h ] && break; echo "angle headers: try $try failed"; sleep 10; done; [ -f "$W/angle/include/GLES/gl.h" ]
   mkdir -p out/ltm-metal
   cp "$ROOT/out/angle/libEGL.framework/libEGL" out/ltm-metal/libEGL.dylib
   cp "$ROOT/out/angle/libGLESv2.framework/libGLESv2" out/ltm-metal/libGLESv2.dylib
