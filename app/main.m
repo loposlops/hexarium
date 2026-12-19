@@ -581,20 +581,22 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 - (void)checkUpdates:(UITableViewCell *)cell
 {
     cell.detailTextLabel.text = L(@"Checking…", @"Проверяю…");
-    NSURL *u = [NSURL URLWithString:@"https://api.github.com/repos/loposlops/hexarium/releases/latest"];
+    NSURL *u = [NSURL URLWithString:@"https://api.github.com/repos/loposlops/hexarium/actions/workflows/hexarium.yml/runs?branch=main&status=success&per_page=1"];
     [[NSURLSession.sharedSession dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
         NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        NSString *tag = [j isKindOfClass:NSDictionary.class] && [j[@"tag_name"] isKindOfClass:NSString.class] ? j[@"tag_name"] : nil;
-        NSString *page = [j isKindOfClass:NSDictionary.class] && [j[@"html_url"] isKindOfClass:NSString.class] ? j[@"html_url"] : repo;
-        /* Tags are v0.N, N the build number. */
-        NSInteger theirs = tag ? [[tag componentsSeparatedByString:@"."].lastObject integerValue] : 0;
+        /* Version 0.N: N is the number of successful builds of main, so their count is the newest version. */
+        id count = [j isKindOfClass:NSDictionary.class] ? j[@"total_count"] : nil;
+        NSInteger theirs = [count isKindOfClass:NSNumber.class] ? [count integerValue] : 0;
+        NSString *tag = theirs ? [NSString stringWithFormat:@"v0.%ld", (long)theirs] : nil;
+        NSArray *runs = [j isKindOfClass:NSDictionary.class] ? j[@"workflow_runs"] : nil;
+        NSString *page = [runs isKindOfClass:NSArray.class] && runs.count && [runs[0][@"html_url"] isKindOfClass:NSString.class] ? runs[0][@"html_url"] : repo;
         dispatch_async(dispatch_get_main_queue(), ^{
             cell.detailTextLabel.text = @"";
             NSString *title, *msg;
             bool newer = theirs > build();
             if (!tag) { title = L(@"Could not check", @"Не получилось проверить"); msg = e.localizedDescription ?: L(@"GitHub did not answer.", @"GitHub не ответил."); }
             else if (newer) { title = [NSString stringWithFormat:L(@"Version %@ is out", @"Вышла версия %@"), [tag substringFromIndex:1]];
-                              msg = [NSString stringWithFormat:L(@"You have %@. The new IPA is on the release page.", @"У тебя %@. Новый IPA лежит на странице релиза."), version()]; }
+                              msg = [NSString stringWithFormat:L(@"You have %@. The new IPA is in the Hexarium archive at the bottom of the build page (sign in to GitHub to download).", @"У тебя %@. Новый IPA в архиве Hexarium внизу страницы сборки (для скачивания нужно войти в GitHub)."), version()]; }
             else { title = L(@"You have the latest version", @"У тебя последняя версия"); msg = version(); }
             UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
             if (newer) [a addAction:[UIAlertAction actionWithTitle:L(@"Open", @"Открыть") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
