@@ -59,7 +59,7 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
-      - name: Build number: only finished main builds, the ones that reach the phone
+      - name: Build number (only finished main builds, the ones that reach the phone)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
