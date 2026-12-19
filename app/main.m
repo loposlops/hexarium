@@ -25,6 +25,18 @@ static bool traced(void)
     return sysctl(mib, 4, &i, &n, NULL, 0) == 0 && (i.kp_proc.p_flag & P_TRACED);
 #endif
 }
+/* JIT is possible once a debugger has attached: on iOS 26+ it stays (StikDebug's script), before that it may
+ * already have left, but the process stays marked as debugged. */
+extern int csops(pid_t, unsigned int, void *, size_t);
+static bool jit_possible(void)
+{
+#if TARGET_OS_SIMULATOR
+    return false;
+#else
+    uint32_t cs = 0;
+    return traced() || (csops(getpid(), 0, &cs, sizeof(cs)) == 0 && (cs & 0x10000000 /* CS_DEBUGGED */));
+#endif
+}
 /* QEMU option values escape a comma by doubling it. */
 static NSString *esc(NSString *s) { return [s stringByReplacingOccurrencesOfString:@"," withString:@",,"]; }
 static NSString *tail(NSString *path, NSUInteger max)
@@ -312,7 +324,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 /* Right at launch, while StikDebug is certainly awake: later iOS may have put it to sleep. */
 - (void)takeJIT
 {
-    if (!traced()) return;
+    if (!jit_possible()) return;
     jit = JIT_WAITING;
     NSThread *t = [[NSThread alloc] initWithBlock:^{
         int r = hexarium_jit_prepare((size_t)256 << 20);
@@ -333,7 +345,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     bool fw = Firmware.root != nil;
     self.start.enabled = fw && jit == JIT_ON && !engine_used;
     NSString *j = jit == JIT_ON ? L(@"JIT: on", @"JIT: включён") : jit == JIT_WAITING ? L(@"JIT: connecting…", @"JIT: подключаю…")
-        : jit == JIT_FAILED ? [NSString stringWithFormat:L(@"JIT: failed at step %d", @"JIT: ошибка на шаге %d"), jit_step] : L(@"JIT: off. Start the app through StikDebug with universal.js", @"JIT: выключен. Запусти приложение через StikDebug со скриптом universal.js");
+        : jit == JIT_FAILED ? [NSString stringWithFormat:L(@"JIT: failed at step %d", @"JIT: ошибка на шаге %d"), jit_step] : L(@"JIT: off. Start the app through StikDebug (on iOS 26+ with universal.js)", @"JIT: выключен. Запусти приложение через StikDebug (на iOS 26+ со скриптом universal.js)");
     [self say:fw ? L(@"Firmware found", @"Прошивка на месте") : L(@"No firmware yet", @"Прошивки пока нет")
        detail:[j stringByAppendingString:fw ? @"" : L(@"\nIt is the folder with kboot.bin and nand, prepared on a computer.", @"\nЭто папка с файлом kboot.bin и папкой nand, её готовят на компьютере.")]];
 }

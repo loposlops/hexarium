@@ -45,7 +45,11 @@ int hexarium_jit_prepare(size_t size)
         return 3;
     }
 #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
-    break_prepare_jit_region(rx, size);
+    /* iOS 26+: StikDebug's script stays attached and answers this. Before 26 the debugger has already
+     * enabled JIT and left: the mapping is allowed as it is, and a trap with nobody to catch it would kill us. */
+    if (is_debugger_attached()) {
+        break_prepare_jit_region(rx, size);
+    }
 #endif
     if (mprotect(rw, size, PROT_READ | PROT_WRITE) != 0) {
         return 4;
