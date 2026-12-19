@@ -73,11 +73,6 @@ sub("system/vl.c",
      '    fprintf(stderr, "[hexarium] machine created\\n");\n    configure_accelerators(argv[0]);\n'
      '    fprintf(stderr, "[hexarium] processor ready\\n");\n'))
 
-# ANGLE comes as frameworks on iOS.
-sub("hw/arm/gles-host-angle.c.inc",
-    ('*egl_name = "libEGL.dylib", *gles_name = "libGLESv2.dylib"',
-     '*egl_name = "libEGL.framework/libEGL", *gles_name = "libGLESv2.framework/libGLESv2"'))
-
 # The library script is written for macOS. "-undefined dynamic_lookup" would also hide missing symbols.
 sub("contrib/macos-app/make-dylib-macos.sh",
     ("    -mmacosx-version-min=12.0\n", "    $HEX_CFLAGS\n"),

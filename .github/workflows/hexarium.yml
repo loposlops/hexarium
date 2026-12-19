@@ -54,10 +54,18 @@ jobs:
     if: ${{ !cancelled() && needs.engine.result == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 30
-    env:
-      BUILD_NUMBER: ${{ github.run_number }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+      - name: Build number (cancelled runs do not count)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api --paginate "repos/${{ github.repository }}/actions/workflows/hexarium.yml/runs?per_page=100" \
+                -q '.workflow_runs[] | select(.id != ${{ github.run_id }} and .status == "completed" and .conclusion != "cancelled") | .id' | wc -l)
+          echo "BUILD_NUMBER=$((n + 1))" >> "$GITHUB_ENV"; echo "build $((n + 1))"
       - uses: actions/download-artifact@v4
         with: { name: engine, path: out/engine }
       - uses: actions/download-artifact@v4

@@ -57,7 +57,7 @@ Apple firmware is **not included and never will be**: it belongs to Apple. Pleas
 
 | Project | Authors | What we use | License |
 | --- | --- | --- | --- |
-| [qemu-ios](https://github.com/samhenrigold/qemu-ios) | samhenrigold and contributors | the engine: old iPhone emulation and its iOS host code | GPL-2.0 |
+| [qemu-ios](https://github.com/samhenrigold/qemu-ios), [Chestnut fork](https://github.com/blake-lucas/qemu-ios) | samhenrigold, blake-lucas and contributors | the engine: old iPhone emulation and its iOS host code | GPL-2.0 |
 | [QEMU](https://www.qemu.org) | Fabrice Bellard and the QEMU team | the base of the engine | GPL-2.0 |
 | [UTM](https://github.com/utmapp/UTM) | UTM contributors | reference for building QEMU for iOS | Apache-2.0 |
 | [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) | libslirp contributors | networking | BSD-3-Clause |

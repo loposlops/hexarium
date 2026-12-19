@@ -57,7 +57,7 @@ bash build-engine.sh
 
 | Проект | Авторы | Что берём | Лицензия |
 | --- | --- | --- | --- |
-| [qemu-ios](https://github.com/samhenrigold/qemu-ios) | samhenrigold и участники | сам движок: эмуляция старых айфонов и заготовка под iOS | GPL-2.0 |
+| [qemu-ios](https://github.com/samhenrigold/qemu-ios), [форк Chestnut](https://github.com/blake-lucas/qemu-ios) | samhenrigold, blake-lucas и участники | сам движок: эмуляция старых айфонов и заготовка под iOS | GPL-2.0 |
 | [QEMU](https://www.qemu.org) | Fabrice Bellard и команда QEMU | основа движка | GPL-2.0 |
 | [UTM](https://github.com/utmapp/UTM) | участники UTM | пример сборки QEMU под iOS | Apache-2.0 |
 | [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) | участники libslirp | сеть | BSD-3-Clause |
