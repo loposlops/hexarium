@@ -3,6 +3,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <os/proc.h>
 #include <pthread.h>
+#include <zlib.h>
 #include <sys/sysctl.h>
 #include "qemu-ios-ui.h"
 
@@ -205,6 +206,20 @@ static NSData *agent_spawn(NSArray<NSString *> *argv, int *status)
     for (NSString *a in argv) [b appendBytes:a.UTF8String length:strlen(a.UTF8String) + 1];
     return agent_call(@"spawn", nil, b, status);
 }
+/* A file into iOS 6 in pieces: the agent takes requests of up to 256 KiB, and base64 makes a piece a third bigger. */
+static int agent_put(NSString *gp, NSData *d, NSString *mode)
+{
+    const NSUInteger chunk = 96 << 10;
+    NSUInteger off = 0;
+    int st = 0;
+    do {
+        NSUInteger n = MIN(chunk, d.length - off);
+        agent_call(@"putpart", [NSString stringWithFormat:@"%lu %d %@ %@", (unsigned long)off, off + n >= d.length ? 1 : 0, mode, gp],
+                   [d subdataWithRange:NSMakeRange(off, n)], &st);
+        off += n;
+    } while (st == 0 && off < d.length);
+    return st;
+}
 static void slog(NSString *s) { fprintf(stderr, "[shared] %s\n", s.UTF8String); }
 
 /* Two-way sync of Documents/Shared with /var/mobile/Media/Hexarium. The newer change wins; deletions stay put. */
@@ -258,14 +273,7 @@ static void shared_sync(void)
             NSData *d = [NSData dataWithContentsOfFile:[host stringByAppendingPathComponent:rel] options:NSDataReadingMappedIfSafe error:nil];
             if (!d) continue;
             agent_spawn(@[ @"/bin/mkdir", @"-p", gp.stringByDeletingLastPathComponent ], &st);
-            const NSUInteger chunk = 256 << 10;
-            NSUInteger off = 0;
-            do {
-                NSUInteger n = MIN(chunk, d.length - off);
-                agent_call(@"putpart", [NSString stringWithFormat:@"%lu %d 0644 %@", (unsigned long)off, off + n >= d.length ? 1 : 0, gp],
-                           [d subdataWithRange:NSMakeRange(off, n)], &st);
-                off += n;
-            } while (st == 0 && off < d.length);
+            st = agent_put(gp, d, @"0644");
             if (st != 0) { slog([NSString stringWithFormat:@"put %@ failed: %d", rel, st]); continue; }
             agent_call(@"chown", [@"501 501 " stringByAppendingString:gp], nil, &st);
             rec[@"h"] = hs; rec[@"g"] = @"?"; S[rel] = rec; changed = true;
@@ -292,6 +300,193 @@ static void shared_sync(void)
     }
     if (changed) [S writeToFile:statePath atomically:YES];
 }
+
+/* ------------------------------------------------------------------ installer */
+
+/* The entries of a zip (an .ipa), read here so iOS 6 needs no unzip of its own. */
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
+typedef struct { NSString *name; uint32_t method, csize, usize, local, attr; } ZipEntry;
+static NSArray<NSValue *> *zip_list(NSData *z, NSMutableArray<NSString *> *names)
+{
+    const uint8_t *b = z.bytes;
+    size_t n = z.length;
+    if (n < 22) return nil;
+    size_t e = n - 22, stop = n > 65557 ? n - 65557 : 0;
+    while (le32(b + e) != 0x06054b50) { if (e == stop) return nil; e--; }
+    size_t off = le32(b + e + 16), count = le16(b + e + 10);
+    NSMutableArray *out = [NSMutableArray array];
+    for (size_t i = 0; i < count; i++) {
+        if (off + 46 > n || le32(b + off) != 0x02014b50) return nil;
+        size_t nl = le16(b + off + 28), el = le16(b + off + 30), cl = le16(b + off + 32);
+        if (off + 46 + nl > n) return nil;
+        ZipEntry z = { nil, le16(b + off + 10), le32(b + off + 20), le32(b + off + 24), le32(b + off + 42), le32(b + off + 38) };
+        NSString *name = [[NSString alloc] initWithBytes:b + off + 46 length:nl encoding:NSUTF8StringEncoding] ?: @"";
+        [names addObject:name];
+        [out addObject:[NSValue valueWithBytes:&z objCType:@encode(ZipEntry)]];
+        off += 46 + nl + el + cl;
+    }
+    return out;
+}
+static NSData *zip_read(NSData *z, ZipEntry e)
+{
+    const uint8_t *b = z.bytes;
+    if ((size_t)e.local + 30 > z.length || le32(b + e.local) != 0x04034b50) return nil;
+    size_t data = e.local + 30 + le16(b + e.local + 26) + le16(b + e.local + 28);
+    if (data + e.csize > z.length) return nil;
+    if (e.method == 0) return [z subdataWithRange:NSMakeRange(data, e.csize)];
+    if (e.method != 8) return nil;
+    NSMutableData *out = [NSMutableData dataWithLength:e.usize];
+    z_stream s = {0};
+    if (inflateInit2(&s, -MAX_WBITS) != Z_OK) return nil;
+    s.next_in = (Bytef *)b + data; s.avail_in = e.csize;
+    s.next_out = out.mutableBytes; s.avail_out = e.usize;
+    int r = inflate(&s, Z_FINISH);
+    inflateEnd(&s);
+    return (r == Z_STREAM_END && s.total_out == e.usize) ? out : nil;
+}
+static NSString *spawn_text(NSData *d) { return [[NSString alloc] initWithData:d ?: [NSData data] encoding:NSUTF8StringEncoding] ?: @""; }
+static NSString *agent_error(int st)
+{
+    if (st == -1000) return L(@"iOS 6 isn't answering yet: wait for the Home Screen.", @"iOS 6 ещё не отвечает: дождись рабочего стола.");
+    if (st == -1002) return L(@"iOS 6 took too long to answer.", @"iOS 6 слишком долго не отвечала.");
+    return [NSString stringWithFormat:L(@"Error %d.", @"Ошибка %d."), st];
+}
+/* Puts an .ipa's app in /Applications and has SpringBoard pick it up. Runs on agent_queue. */
+static NSString *install_ipa(NSData *z, void (^progress)(NSString *), bool *ok)
+{
+    *ok = false;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSArray<NSValue *> *entries = zip_list(z, names);
+    if (!entries) return L(@"This isn't an IPA (no zip inside).", @"Это не IPA (внутри не zip).");
+    NSString *app = nil;
+    for (NSString *n in names) {
+        NSArray *c = n.pathComponents;
+        if (c.count >= 2 && [c[0] isEqual:@"Payload"] && [c[1] hasSuffix:@".app"]) { app = c[1]; break; }
+    }
+    if (!app) return L(@"There is no Payload/….app in this IPA.", @"В этом IPA нет Payload/….app.");
+    NSString *prefix = [NSString stringWithFormat:@"Payload/%@/", app], *dest = [@"/Applications" stringByAppendingPathComponent:app];
+    NSString *exe = nil, *title = app.stringByDeletingPathExtension;
+    NSUInteger ip = [names indexOfObject:[prefix stringByAppendingString:@"Info.plist"]];
+    if (ip != NSNotFound) {
+        ZipEntry e; [entries[ip] getValue:&e];
+        NSData *d = zip_read(z, e);
+        NSDictionary *info = d ? [NSPropertyListSerialization propertyListWithData:d options:0 format:nil error:nil] : nil;
+        if ([info isKindOfClass:NSDictionary.class]) {
+            exe = info[@"CFBundleExecutable"];
+            title = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: title;
+        }
+    }
+    NSMutableOrderedSet *dirs = [NSMutableOrderedSet orderedSetWithObject:dest];
+    NSMutableArray<NSNumber *> *files = [NSMutableArray array];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        if (![names[i] hasPrefix:prefix]) continue;
+        NSString *rel = [names[i] substringFromIndex:prefix.length];
+        if ([rel containsString:@".."]) continue;
+        if ([names[i] hasSuffix:@"/"]) { if (rel.length) [dirs addObject:[dest stringByAppendingPathComponent:rel]]; continue; }
+        [dirs addObject:[dest stringByAppendingPathComponent:rel].stringByDeletingLastPathComponent];
+        [files addObject:@(i)];
+    }
+    int st;
+    progress(L(@"Preparing…", @"Готовлю…"));
+    agent_spawn(@[ @"/bin/rm", @"-rf", dest ], &st);
+    if (st != 0) return agent_error(st);
+    NSArray *all = dirs.array;
+    for (NSUInteger i = 0; i < all.count; i += 200) {
+        NSMutableArray *argv = [@[ @"/bin/mkdir", @"-p" ] mutableCopy];
+        [argv addObjectsFromArray:[all subarrayWithRange:NSMakeRange(i, MIN(200, all.count - i))]];
+        agent_spawn(argv, &st);
+        if (st != 0) return agent_error(st);
+    }
+    NSUInteger done = 0;
+    for (NSNumber *i in files) {
+        ZipEntry e; [entries[i.unsignedIntegerValue] getValue:&e];
+        NSString *rel = [names[i.unsignedIntegerValue] substringFromIndex:prefix.length];
+        if (((e.attr >> 16) & 0170000) == 0120000) continue;            /* symlinks: none in iOS 6 apps */
+        NSData *d = zip_read(z, e);
+        if (!d) return [NSString stringWithFormat:L(@"Couldn't unpack %@.", @"Не удалось распаковать %@."), rel];
+        bool x = [rel isEqual:exe] || ((e.attr >> 16) & 0111);
+        st = agent_put([dest stringByAppendingPathComponent:rel], d, x ? @"0755" : @"0644");
+        if (st != 0) return agent_error(st);
+        progress([NSString stringWithFormat:L(@"Copying %lu of %lu", @"Копирую %lu из %lu"), (unsigned long)++done, (unsigned long)files.count]);
+    }
+    progress(L(@"Adding it to the Home Screen…", @"Добавляю на рабочий стол…"));
+    agent_spawn(@[ @"/usr/bin/uicache" ], &st);
+    *ok = true;
+    if (st != 0) return [NSString stringWithFormat:L(@"%@ is installed. iOS 6 has no uicache, so restart SpringBoard (hold power and turn iPhone 4 off and on) to see it.", @"%@ установлено. В iOS 6 нет uicache, поэтому перезапусти iPhone 4 (удерживать питание), чтобы оно появилось."), title];
+    return [NSString stringWithFormat:L(@"%@ is on the Home Screen.", @"%@ теперь на рабочем столе."), title];
+}
+static NSString *install_deb(NSData *d, void (^progress)(NSString *), bool *ok)
+{
+    *ok = false;
+    if (d.length < 8 || memcmp(d.bytes, "!<arch>\n", 8)) return L(@"This isn't a .deb package.", @"Это не пакет .deb.");
+    int st;
+    NSString *gp = @"/var/tmp/hexarium-install.deb";
+    progress(L(@"Copying…", @"Копирую…"));
+    st = agent_put(gp, d, @"0644");
+    if (st != 0) return agent_error(st);
+    progress(L(@"Installing (dpkg)…", @"Устанавливаю (dpkg)…"));
+    NSData *out = agent_spawn(@[ @"/usr/bin/dpkg", @"-i", gp ], &st);
+    NSString *text = [spawn_text(out) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (text.length > 1500) text = [@"…" stringByAppendingString:[text substringFromIndex:text.length - 1500]];
+    agent_call(@"unlink", gp, nil, &(int){0});
+    if (st == 127 || st == -2) return L(@"There is no dpkg in iOS 6: install Cydia first.", @"В iOS 6 нет dpkg: сначала нужна Cydia.");
+    if (st != 0) return [NSString stringWithFormat:@"%@\n\n%@", agent_error(st), text];
+    agent_spawn(@[ @"/usr/bin/uicache" ], &st);
+    *ok = true;
+    return [NSString stringWithFormat:L(@"Installed. Tweaks start working after a respring.\n\n%@", @"Установлено. Твики заработают после перезапуска SpringBoard.\n\n%@"), text];
+}
+
+@interface Installer : NSObject <UIDocumentPickerDelegate>
+@property (weak) UIViewController *host;
+@end
+@implementation Installer
++ (instancetype)shared { static Installer *i; if (!i) i = [Installer new]; return i; }
+- (void)pickFrom:(UIViewController *)vc
+{
+    self.host = vc;
+    if (!agent_queue || qemu_ios_agent_status() != 1) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:L(@"Start iPhone 4 first", @"Сначала запусти iPhone 4")
+            message:L(@"Apps are installed into a running iOS 6: wait for the Home Screen, then try again.", @"Приложения ставятся в работающую iOS 6: дождись рабочего стола и попробуй снова.") preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [vc presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    NSMutableArray *types = [NSMutableArray array];
+    for (NSString *ext in @[ @"ipa", @"deb" ]) { UTType *u = [UTType typeWithFilenameExtension:ext]; if (u) [types addObject:u]; }
+    [types addObject:UTTypeData];
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    p.delegate = self;
+    [vc presentViewController:p animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
+{
+    NSURL *u = urls.firstObject;
+    NSString *ext = u.pathExtension.lowercaseString;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:u.lastPathComponent message:L(@"Starting…", @"Начинаю…") preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *top = self.host;
+    while (top.presentedViewController) top = top.presentedViewController;
+    [top presentViewController:a animated:YES completion:nil];
+    void (^progress)(NSString *) = ^(NSString *s) { dispatch_async(dispatch_get_main_queue(), ^{ a.message = s; }); };
+    dispatch_async(agent_queue, ^{
+        NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+        bool ok = false;
+        NSString *msg = !d ? L(@"Couldn't read the file.", @"Не удалось прочитать файл.")
+            : [ext isEqual:@"deb"] ? install_deb(d, progress, &ok) : install_ipa(d, progress, &ok);
+        [NSFileManager.defaultManager removeItemAtURL:u error:nil];
+        fprintf(stderr, "[install] %s: %s\n", u.lastPathComponent.UTF8String, msg.UTF8String);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            a.title = ok ? L(@"Done", @"Готово") : L(@"Not installed", @"Не установлено");
+            a.message = msg;
+            [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            if (ok && [ext isEqual:@"deb"])
+                [a addAction:[UIAlertAction actionWithTitle:L(@"Respring", @"Перезапустить SpringBoard") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+                    dispatch_async(agent_queue, ^{ int st; agent_spawn(@[ @"/bin/launchctl", @"stop", @"com.apple.SpringBoard" ], &st); });
+                }]];
+        });
+    });
+}
+@end
 
 /* Started once iPhone 4 runs: the shared folder every few seconds, iOS 6's copies to this phone's pasteboard. */
 static void services_start(void)
@@ -723,6 +918,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
                 NSString *t = UIPasteboard.generalPasteboard.string;
                 if (t.length && qemu_ios_ui_ready()) qemu_ios_ui_paste(t.UTF8String);
             }],
+            [self act:L(@"Install IPA or DEB", @"Установить IPA или DEB") symbol:@"square.and.arrow.down" run:^{ [Installer.shared pickFrom:me]; }],
             [self act:L(@"Shared folder", @"Общая папка") symbol:@"folder" run:^{ [me openShared]; }],
             [self act:L(@"Log", @"Журнал") symbol:@"doc.text" run:^{ [me showLog]; }],
             [self act:L(@"Settings", @"Настройки") symbol:@"gearshape" run:^{ [me openSettings]; }] ]] ]];
@@ -824,7 +1020,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     return @[
         @[ @"Hexarium", @[ L(@"Version", @"Версия"), version(), @"" ], @[ L(@"Check for updates", @"Проверить обновления"), @"", @"checkUpdates" ],
            @[ L(@"Project on GitHub", @"Проект на GitHub"), @"", @"openRepo" ] ],
-        @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA", @"Установить IPA"), L(@"soon", @"скоро"), @"" ] ],
+        @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA or DEB", @"Установить IPA или DEB"), @"", @"install" ] ],
         @[ @"iPhone 4", @[ L(@"Shared folder", @"Общая папка"), @"", @"shared" ], @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
         @[ L(@"Diagnostics", @"Диагностика"), @[ L(@"Log", @"Журнал"), @"", @"log" ], @[ L(@"Test the engine", @"Проверить движок"), @"", @"test" ] ],
     ];
@@ -842,7 +1038,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 {
     if (s == 2) return L(@"The shared folder is Files › Hexarium › Shared here and /var/mobile/Media/Hexarium in iOS 6 (iFile). Erasing returns iPhone 4 to the state the firmware folder was prepared in: everything done inside iOS 6 is lost. The firmware itself stays.",
                          @"Общая папка: здесь «Файлы» › Hexarium › Shared, в iOS 6 – /var/mobile/Media/Hexarium (видно в iFile). Стирание возвращает iPhone 4 в то состояние, в котором была подготовлена папка с прошивкой: всё, что сделано внутри iOS 6, пропадёт. Сама прошивка остаётся.");
-    if (s == 1) return L(@"Installing apps needs a running iOS 6, so it comes once iOS 6 boots in Hexarium.", @"Для установки нужна запущенная iOS 6, поэтому она появится, когда iOS 6 загрузится в Hexarium.");
+    if (s == 1) return L(@"An IPA goes to /Applications, a DEB is installed with dpkg (needs Cydia). iPhone 4 must be running. App Store apps must be decrypted.", @"IPA ставится в /Applications, DEB через dpkg (нужна Cydia). iPhone 4 должен быть запущен. Приложения из App Store должны быть расшифрованы.");
     return nil;
 }
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.rows[s].count - 1; }
@@ -865,6 +1061,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     VC *o = self.owner;
     if ([a isEqual:@"log"]) [self.navigationController pushViewController:[LogController new] animated:YES];
     else if ([a isEqual:@"shared"]) [o performSelector:@selector(openShared)];
+    else if ([a isEqual:@"install"]) [Installer.shared pickFrom:self];
     else if ([a isEqual:@"openRepo"]) [UIApplication.sharedApplication openURL:[NSURL URLWithString:repo] options:@{} completionHandler:nil];
     else if ([a isEqual:@"checkUpdates"]) [self checkUpdates:[t cellForRowAtIndexPath:ip]];
     else if ([a isEqual:@"erase"]) [self dismissViewControllerAnimated:YES completion:^{ [o performSelector:@selector(eraseState)]; }];
