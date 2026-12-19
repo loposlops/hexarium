@@ -29,6 +29,22 @@ It is not a theme or a recreated interface. The app contains an emulated iPhone 
 | Installing IPA from the app | ⏳ later |
 | Sound | ⏳ later |
 
+## How to install
+
+**You need:** an iPhone on iOS 17.4 or later (tested on iOS 27), a free Apple ID, [SideStore](https://sidestore.io) or [LiveContainer](https://github.com/LiveContainer/LiveContainer), and [StikDebug](https://github.com/StephenDev0/StikDebug) with its pairing file set up. The iPhone 4 iOS 6 firmware is prepared by [Chestnut](https://github.com/blake-lucas/Chestnut) on a computer, from your own firmware file.
+
+1. **Download** `Hexarium-0.N.ipa` from [Releases](https://github.com/loposlops/hexarium/releases).
+2. **Install** it with SideStore, or add it to LiveContainer.
+3. **Prepare the firmware.** Create an iPhone 4 device with iOS 6 in Chestnut. Find that device's folder: it holds `kboot.bin` and a `nand` folder. Copy the whole folder to your iPhone: Files → On My iPhone → Hexarium (or anywhere in Files).
+4. **Turn on JIT.** Open StikDebug and enable JIT for Hexarium. If Hexarium is inside LiveContainer, launch it there with JIT. Without JIT the emulator won't start.
+5. **Launch.** In Hexarium tap "Choose firmware folder", pick the folder from step 3, then tap "Start iPhone 4". The first boot takes longer than later ones.
+
+**Controls.** The floating hexagon button opens a menu: Home, power, volume, paste text from your iPhone, shared folder, log and settings. You can drag the button around.
+
+**Shared folder.** Files in Files → Hexarium → Shared show up inside iOS 6 at `/var/mobile/Media/Hexarium` (visible in iFile), and the other way round. To install an old app, put its `.ipa` in Shared and install it with iFile.
+
+**If something goes wrong.** Turn off Low Power Mode: it slows the emulator down a lot. If it freezes or crashes, open Settings → Log and attach it to an [issue](https://github.com/loposlops/hexarium/issues).
+
 ## How it works
 
 ```mermaid
