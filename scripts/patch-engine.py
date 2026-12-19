@@ -73,6 +73,11 @@ sub("system/vl.c",
      '    fprintf(stderr, "[hexarium] machine created\\n");\n    configure_accelerators(argv[0]);\n'
      '    fprintf(stderr, "[hexarium] processor ready\\n");\n'))
 
+# An ANGLE-only build has no CGL renderer to define the A6 flag, so define it here.
+sub("hw/arm/gles-host.c",
+    ("#else\nextern bool gles_host_a6;\n#endif\n#define gles_a6 gles_host_a6",
+     "#else\nbool gles_host_a6;\n\nvoid gles_host_set_a6(bool on)\n{\n    gles_host_a6 = on;\n}\n#endif\n#define gles_a6 gles_host_a6"))
+
 # The library script is written for macOS. "-undefined dynamic_lookup" would also hide missing symbols.
 sub("contrib/macos-app/make-dylib-macos.sh",
     ("    -mmacosx-version-min=12.0\n", "    $HEX_CFLAGS\n"),
