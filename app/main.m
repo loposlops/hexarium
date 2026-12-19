@@ -205,7 +205,8 @@ static void engine_start(NSArray<NSString *> *args)
     t.text = [self report];
     [self.view addSubview:t];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:L(@"Copy", @"Скопировать") style:UIBarButtonItemStylePlain target:self action:@selector(copyLog)];
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+    if (self.navigationController.viewControllers.firstObject == self)
+        self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
 }
 - (NSString *)report
 {
@@ -216,12 +217,23 @@ static void engine_start(NSArray<NSString *> *args)
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 @end
 
+/* ------------------------------------------------------------------ settings */
+
+static NSString *version(void) { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]; }
+static NSInteger build(void) { return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] integerValue]; }
+static NSString *const repo = @"https://github.com/loposlops/hexarium";
+
+@class VC;
+@interface Settings : UITableViewController
+@property (weak) VC *owner;
+@end
+
 /* ---------------------------------------------------------------------- main */
 
 @interface VC : UIViewController <UIDocumentPickerDelegate>
 @property UIStackView *home;
 @property UILabel *status, *detail;
-@property UIButton *start, *import, *check, *reset, *log;
+@property UIButton *start, *import;
 @property UIView *phone;
 @property ScreenView *screen;
 @property CADisplayLink *link;
@@ -266,10 +278,7 @@ static void engine_start(NSArray<NSString *> *args)
     for (UILabel *l in @[ self.status, self.detail ]) { l.numberOfLines = 0; }
     self.start = [self button:L(@"Start iPhone 4", @"Запустить iPhone 4") filled:YES action:@selector(startPhone)];
     self.import = [self button:L(@"Choose firmware folder", @"Выбрать папку с прошивкой") filled:NO action:@selector(pick)];
-    self.check = [self button:L(@"Test the engine", @"Проверить движок") filled:NO action:@selector(selfTest)];
-    self.reset = [self button:L(@"Erase this iPhone 4", @"Стереть этот iPhone 4") filled:NO action:@selector(eraseState)];
-    self.log = [self button:L(@"Log", @"Журнал") filled:NO action:@selector(showLog)];
-    self.home = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, title, self.status, self.detail, self.start, self.import, self.check, self.reset, self.log ]];
+    self.home = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, title, self.status, self.detail, self.start, self.import ]];
     self.home.axis = UILayoutConstraintAxisVertical;
     self.home.spacing = 12;
     self.home.alignment = UIStackViewAlignmentLeading;
@@ -281,7 +290,7 @@ static void engine_start(NSArray<NSString *> *args)
         [self.home.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],
         [self.home.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24],
         [self.home.centerYAnchor constraintEqualToAnchor:g.centerYAnchor] ]];
-    for (UIButton *b in @[ self.start, self.import, self.check, self.reset, self.log ]) [b.widthAnchor constraintEqualToAnchor:self.home.widthAnchor].active = YES;
+    for (UIButton *b in @[ self.start, self.import ]) [b.widthAnchor constraintEqualToAnchor:self.home.widthAnchor].active = YES;
     NSNotificationCenter *n = NSNotificationCenter.defaultCenter;
     /* iOS kills an app that draws in the background, so this must happen before it gets there. */
     [n addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *x) { if (self.phone && qemu_ios_ui_ready()) qemu_ios_set_foreground(false); }];
@@ -291,6 +300,8 @@ static void engine_start(NSArray<NSString *> *args)
     }];
     engine_ended = ^(int code) { [self say:L(@"The engine has stopped", @"Движок остановился") detail:[NSString stringWithFormat:L(@"Exit code %d. Reopen the app to start again.", @"Код %d. Чтобы запустить снова, открой приложение заново."), code]]; };
     [self takeJIT];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape.fill"] style:UIBarButtonItemStylePlain target:self action:@selector(openSettings)];
+    self.navigationItem.rightBarButtonItem.accessibilityLabel = L(@"Settings", @"Настройки");
     [self refresh];
     if ([NSFileManager.defaultManager fileExistsAtPath:docs(@".running")]) {
         [NSFileManager.defaultManager removeItemAtPath:docs(@".running") error:nil];
@@ -321,9 +332,6 @@ static void engine_start(NSArray<NSString *> *args)
 {
     bool fw = Firmware.root != nil;
     self.start.enabled = fw && jit == JIT_ON && !engine_used;
-    self.check.enabled = jit == JIT_ON && !engine_used;
-    self.reset.hidden = ![NSFileManager.defaultManager fileExistsAtPath:docs(@"State")];
-    self.reset.enabled = !engine_used;
     NSString *j = jit == JIT_ON ? L(@"JIT: on", @"JIT: включён") : jit == JIT_WAITING ? L(@"JIT: connecting…", @"JIT: подключаю…")
         : jit == JIT_FAILED ? [NSString stringWithFormat:L(@"JIT: failed at step %d", @"JIT: ошибка на шаге %d"), jit_step] : L(@"JIT: off. Start the app through StikDebug with universal.js", @"JIT: выключен. Запусти приложение через StikDebug со скриптом universal.js");
     [self say:fw ? L(@"Firmware found", @"Прошивка на месте") : L(@"No firmware yet", @"Прошивки пока нет")
@@ -348,7 +356,7 @@ static void engine_start(NSArray<NSString *> *args)
 - (void)begin:(NSArray *)args
 {
     [@"" writeToFile:docs(@".running") atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    for (UIButton *b in @[ self.start, self.import, self.check, self.reset ]) b.enabled = NO;
+    for (UIButton *b in @[ self.start, self.import ]) b.enabled = NO;
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     engine_start(args);
 }
@@ -413,6 +421,7 @@ static void engine_start(NSArray<NSString *> *args)
 
 - (void)openPhone
 {
+    [self.navigationController setNavigationBarHidden:YES animated:NO];
     self.home.hidden = YES;
     self.phone = [[UIView alloc] initWithFrame:self.view.bounds];
     self.phone.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -453,6 +462,7 @@ static void engine_start(NSArray<NSString *> *args)
         [self.phone removeFromSuperview];
         self.phone = nil;
         self.home.hidden = NO;
+        [self.navigationController setNavigationBarHidden:NO animated:NO];
         [self say:L(@"iPhone 4 is off", @"iPhone 4 выключен") detail:L(@"Reopen the app to start it again.", @"Чтобы запустить снова, открой приложение заново.")];
     };
 }
@@ -467,7 +477,7 @@ static void engine_start(NSArray<NSString *> *args)
 {
     NSURL *u = urls.firstObject;
     [self say:L(@"Copying the firmware…", @"Копирую прошивку…") detail:L(@"Keep the app open.", @"Не закрывай приложение.")];
-    for (UIButton *b in @[ self.start, self.import, self.check ]) b.enabled = NO;
+    for (UIButton *b in @[ self.start, self.import ]) b.enabled = NO;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSFileManager *fm = NSFileManager.defaultManager;
         BOOL scoped = [u startAccessingSecurityScopedResource];
@@ -494,6 +504,15 @@ static void engine_start(NSArray<NSString *> *args)
     });
 }
 
+- (void)openSettings
+{
+    Settings *st = [Settings new];
+    st.owner = self;
+    UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:st];
+    n.view.tintColor = amber;
+    [self presentViewController:n animated:YES completion:nil];
+}
+
 - (void)eraseState
 {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:L(@"Erase this iPhone 4?", @"Стереть этот iPhone 4?") message:L(@"Everything done inside iOS 6 will be lost. The firmware stays.", @"Всё, что сделано внутри iOS 6, пропадёт. Прошивка останется.") preferredStyle:UIAlertControllerStyleAlert];
@@ -503,6 +522,87 @@ static void engine_start(NSArray<NSString *> *args)
         [self refresh];
     }]];
     [self presentViewController:a animated:YES completion:nil];
+}
+@end
+
+@implementation Settings
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+- (NSArray<NSArray *> *)rows
+{
+    /* section title, then rows of { title, detail, selector name or "" } */
+    return @[
+        @[ @"Hexarium", @[ L(@"Version", @"Версия"), version(), @"" ], @[ L(@"Check for updates", @"Проверить обновления"), @"", @"checkUpdates" ],
+           @[ L(@"Project on GitHub", @"Проект на GitHub"), @"", @"openRepo" ] ],
+        @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA", @"Установить IPA"), L(@"after iOS 6 boots", @"когда загрузится iOS 6"), @"" ] ],
+        @[ @"iPhone 4", @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
+        @[ L(@"Diagnostics", @"Диагностика"), @[ L(@"Log", @"Журнал"), @"", @"log" ], @[ L(@"Test the engine", @"Проверить движок"), @"", @"test" ] ],
+    ];
+}
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.title = L(@"Settings", @"Настройки");
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
+}
+- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return self.rows.count; }
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return self.rows[s][0]; }
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s
+{
+    if (s == 2) return L(@"Erasing returns iPhone 4 to the state the firmware folder was prepared in: everything done inside iOS 6 is lost. The firmware itself stays.",
+                         @"Стирание возвращает iPhone 4 в то состояние, в котором была подготовлена папка с прошивкой: всё, что сделано внутри iOS 6, пропадёт. Сама прошивка остаётся.");
+    if (s == 1) return L(@"Installing apps needs a running iOS 6, so it comes once iOS 6 boots in Hexarium.", @"Для установки нужна запущенная iOS 6, поэтому она появится, когда iOS 6 загрузится в Hexarium.");
+    return nil;
+}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.rows[s].count - 1; }
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip
+{
+    NSArray *r = self.rows[ip.section][ip.row + 1];
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    c.textLabel.text = r[0];
+    c.detailTextLabel.text = r[1];
+    bool active = [r[2] length] && !(engine_used && ([r[2] isEqual:@"erase"] || [r[2] isEqual:@"test"]));
+    c.textLabel.textColor = active ? ([r[2] isEqual:@"erase"] ? UIColor.systemRedColor : self.view.tintColor) : ([r[2] length] ? UIColor.secondaryLabelColor : UIColor.labelColor);
+    c.selectionStyle = active ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+    return c;
+}
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip
+{
+    [t deselectRowAtIndexPath:ip animated:YES];
+    NSString *a = self.rows[ip.section][ip.row + 1][2];
+    if (!a.length || (engine_used && ([a isEqual:@"erase"] || [a isEqual:@"test"]))) return;
+    VC *o = self.owner;
+    if ([a isEqual:@"log"]) [self.navigationController pushViewController:[LogController new] animated:YES];
+    else if ([a isEqual:@"openRepo"]) [UIApplication.sharedApplication openURL:[NSURL URLWithString:repo] options:@{} completionHandler:nil];
+    else if ([a isEqual:@"checkUpdates"]) [self checkUpdates:[t cellForRowAtIndexPath:ip]];
+    else if ([a isEqual:@"erase"]) [self dismissViewControllerAnimated:YES completion:^{ [o performSelector:@selector(eraseState)]; }];
+    else if ([a isEqual:@"test"]) [self dismissViewControllerAnimated:YES completion:^{ [o performSelector:@selector(selfTest)]; }];
+}
+- (void)checkUpdates:(UITableViewCell *)cell
+{
+    cell.detailTextLabel.text = L(@"Checking…", @"Проверяю…");
+    NSURL *u = [NSURL URLWithString:@"https://api.github.com/repos/loposlops/hexarium/releases/latest"];
+    [[NSURLSession.sharedSession dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
+        NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSString *tag = [j isKindOfClass:NSDictionary.class] && [j[@"tag_name"] isKindOfClass:NSString.class] ? j[@"tag_name"] : nil;
+        NSString *page = [j isKindOfClass:NSDictionary.class] && [j[@"html_url"] isKindOfClass:NSString.class] ? j[@"html_url"] : repo;
+        /* Tags are v0.N, N the build number. */
+        NSInteger theirs = tag ? [[tag componentsSeparatedByString:@"."].lastObject integerValue] : 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cell.detailTextLabel.text = @"";
+            NSString *title, *msg;
+            bool newer = theirs > build();
+            if (!tag) { title = L(@"Could not check", @"Не получилось проверить"); msg = e.localizedDescription ?: L(@"GitHub did not answer.", @"GitHub не ответил."); }
+            else if (newer) { title = [NSString stringWithFormat:L(@"Version %@ is out", @"Вышла версия %@"), [tag substringFromIndex:1]];
+                              msg = [NSString stringWithFormat:L(@"You have %@. The new IPA is on the release page.", @"У тебя %@. Новый IPA лежит на странице релиза."), version()]; }
+            else { title = L(@"You have the latest version", @"У тебя последняя версия"); msg = version(); }
+            UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+            if (newer) [a addAction:[UIAlertAction actionWithTitle:L(@"Open", @"Открыть") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+                [UIApplication.sharedApplication openURL:[NSURL URLWithString:page] options:@{} completionHandler:nil]; }]];
+            [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:a animated:YES completion:nil];
+        });
+    }] resume];
 }
 @end
 
@@ -517,7 +617,12 @@ static void engine_start(NSArray<NSString *> *args)
     panel = [UIColor colorWithRed:.13 green:.16 blue:.31 alpha:1];
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.window.rootViewController = [VC new];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[VC new]];
+    nav.view.tintColor = amber;
+    UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
+    [ap configureWithTransparentBackground];
+    nav.navigationBar.standardAppearance = nav.navigationBar.scrollEdgeAppearance = ap;
+    self.window.rootViewController = nav;
     [self.window makeKeyAndVisible];
     return YES;
 }
