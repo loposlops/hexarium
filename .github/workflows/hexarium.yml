@@ -59,12 +59,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
-      - name: Build number (cancelled runs do not count)
+      - name: Build number: only finished main builds, the ones that reach the phone
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           n=$(gh api --paginate "repos/${{ github.repository }}/actions/workflows/hexarium.yml/runs?per_page=100" \
-                -q '.workflow_runs[] | select(.id != ${{ github.run_id }} and .status == "completed" and .conclusion != "cancelled") | .id' | wc -l)
+                -q '.workflow_runs[] | select(.id != ${{ github.run_id }} and .head_branch == "main" and .conclusion == "success") | .id' | wc -l)
           echo "BUILD_NUMBER=$((n + 1))" >> "$GITHUB_ENV"; echo "build $((n + 1))"
       - uses: actions/download-artifact@v4
         with: { name: engine, path: out/engine }

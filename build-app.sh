@@ -4,7 +4,7 @@ set -euo pipefail
 R=$PWD; O=$R/out/app; rm -rf "$O"; mkdir -p "$O/Payload" "$O/sim"
 make(){ # sdk target folder extra...
   local sdk=$1 t=$2 app="$3/Hexarium.app"; shift 3; mkdir -p "$app"
-  n=${BUILD_NUMBER:-1}; sed -e "s#<string>1</string>#<string>$n</string>#" -e "s#<string>1.0</string>#<string>1.$((n - 1))</string>#" app/Info.plist > "$app/Info.plist"; cp app/selftest.bin "$app/"
+  n=${BUILD_NUMBER:-1}; sed -e "s#<string>1</string>#<string>$n</string>#" -e "s#<string>1.0</string>#<string>0.$n</string>#" app/Info.plist > "$app/Info.plist"; cp app/selftest.bin "$app/"
   xcrun --sdk $sdk clang -target $t -isysroot "$(xcrun --sdk $sdk --show-sdk-path)" -fobjc-arc -O2 -Wall -I"$R/out/engine" app/main.m "$@" \
     -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework UniformTypeIdentifiers \
     -Wl,-rpath,@executable_path/Frameworks -o "$app/Hexarium"
