@@ -34,7 +34,10 @@ step fetch-pixman get https://www.cairographics.org/releases/pixman-0.46.4.tar.g
 step glib   M "$W/glib" -Dpcre2:jit=disabled -Dtests=false -Dintrospection=disabled -Dnls=disabled -Dglib_debug=disabled -Ddtrace=disabled -Dsysprof=disabled -Dman-pages=disabled
 step pixman M "$W/pixman" -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled -Da64-neon=disabled
 # Chestnut keeps the iPhone 4's storage in an AES-encrypted qcow2 container, so the engine needs a crypto library.
-step fetch-nettle get https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz nettle.tgz nettle
+# ftp.gnu.org is often slow or down: try its mirror network and a second mirror too
+fetch_nettle(){ for u in https://ftp.gnu.org/gnu/nettle https://ftpmirror.gnu.org/nettle https://mirrors.kernel.org/gnu/nettle; do
+  get "$u/nettle-3.10.2.tar.gz" nettle.tgz nettle && return 0; sleep 5; done; return 1; }
+step fetch-nettle fetch_nettle
 nettle(){ ( cd "$W/nettle" && CC="$CLANG $T" CC_FOR_BUILD="$(xcrun --sdk macosx --find clang) -isysroot $(xcrun --sdk macosx --show-sdk-path)" \
   ./configure --host=aarch64-apple-darwin --prefix="$P" --libdir="$P/lib" --disable-shared --enable-static --enable-mini-gmp \
   --disable-documentation --disable-openssl --enable-arm64-crypto && make -j"$(sysctl -n hw.ncpu)" && make install ) }
