@@ -25,8 +25,9 @@ It is not a theme or a recreated interface. The app contains an emulated iPhone 
 | iOS 6.1.3 boots to the Home Screen, Settings and Cydia work | ✅ tested |
 | Wi-Fi (network inside iOS 6) | ✅ works |
 | Clipboard between iPhone and iOS 6, shared folder (iFile) | 🧪 testing |
-| OpenGL ES 2.0 for games | 🧪 testing (0.8) |
-| Installing IPA from the app | ⏳ later |
+| Multi-touch (pinch, two fingers) | 🧪 testing |
+| OpenGL ES 2.0 for games | 🧪 testing |
+| Installing IPA and DEB from the app | 🧪 testing |
 | Sound | ⏳ later |
 
 ## How to install
@@ -41,7 +42,9 @@ It is not a theme or a recreated interface. The app contains an emulated iPhone 
 
 **Controls.** The floating hexagon button opens a menu: Home, power, volume, paste text from your iPhone, shared folder, log and settings. You can drag the button around.
 
-**Shared folder.** Files in Files → Hexarium → Shared show up inside iOS 6 at `/var/mobile/Media/Hexarium` (visible in iFile), and the other way round. To install an old app, put its `.ipa` in Shared and install it with iFile.
+**Installing apps.** Floating button → "Install IPA or DEB" (or in Settings). An IPA goes to /Applications, a DEB is installed with dpkg (needs Cydia). App Store apps must be decrypted.
+
+**Shared folder.** Files in Files → Hexarium → Shared show up inside iOS 6 at `/var/mobile/Media/Hexarium` (visible in iFile), and the other way round. You can also put an `.ipa` there and install it with iFile.
 
 **If something goes wrong.** Turn off Low Power Mode: it slows the emulator down a lot. If it freezes or crashes, open Settings → Log and attach it to an [issue](https://github.com/loposlops/hexarium/issues).
 
