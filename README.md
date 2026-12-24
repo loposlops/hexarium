@@ -12,8 +12,8 @@
 
 It is not a theme or a recreated interface. The app contains an emulated iPhone 4, and iOS 6 boots on that, from firmware you prepare yourself.
 
-> [!WARNING]
-> Early days. **Hexarium cannot boot iOS 6 yet.** The engine now builds for iPhone and JIT works; the app comes next.
+> [!NOTE]
+> **Beta.** iOS 6.1.3 boots to the Home Screen; Settings, Cydia and Wi-Fi work. Games (OpenGL ES 2.0), app installing and the shared folder are still being tested, and there is no sound yet.
 
 ## Progress
 
