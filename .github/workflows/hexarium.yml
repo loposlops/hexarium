@@ -74,6 +74,8 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: angle, path: out/angle }
+      - name: Hexarium Tools payload (Chestnut ittrust, root certificates)
+        run: bash scripts/fetch-guest-tools.sh
       - run: bash build-app.sh
       - name: Open it in the simulator
         continue-on-error: true

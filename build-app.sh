@@ -13,6 +13,7 @@ make(){ # sdk target folder extra...
 make iphoneos arm64-apple-ios15.0 "$O/Payload" "$R/out/engine/libqemu-arm.dylib"
 A="$O/Payload/Hexarium.app"; mkdir -p "$A/Frameworks"; cp LICENSE "$A/LICENSE.txt"
 cp "$R/out/engine/libqemu-arm.dylib" "$A/Frameworks/"; strip -x "$A/Frameworks/libqemu-arm.dylib" || true
+[ -d "$R/out/guest" ] && cp -R "$R/out/guest" "$A/Guest" || echo "NO GUEST TOOLS IN THIS BUILD"
 [ -d "$R/out/angle/libEGL.framework" ] && cp -R "$R"/out/angle/*.framework "$A/Frameworks/" && cp "$R/out/angle/ANGLE-LICENSE.txt" "$A/" || echo "NO ANGLE IN THIS BUILD"
 echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>' > "$O/ent.plist"
 for f in "$A"/Frameworks/*; do codesign -f -s - "$f"; done

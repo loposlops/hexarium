@@ -495,6 +495,51 @@ static NSString *install_deb(NSData *d, void (^progress)(NSString *), bool *ok)
 }
 @end
 
+/* ------------------------------------------------------------- Hexarium Tools */
+
+/* What a fresh iOS 6 lacks today, put in with one tap, like VMware Tools: current root certificates (so Cydia and
+ * websites trust modern HTTPS) through Chestnut's ittrust, and this iPhone's time zone. Runs on agent_queue. */
+static NSString *tools_flag(void) { return [docs(@"State") stringByAppendingPathComponent:@".tools"]; }
+static bool tools_installed(void) { return [NSFileManager.defaultManager fileExistsAtPath:tools_flag()]; }
+static NSString *tools_install(void (^progress)(NSString *), bool *ok)
+{
+    *ok = false;
+    NSString *g = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Guest"];
+    NSData *helper = [NSData dataWithContentsOfFile:[g stringByAppendingPathComponent:@"ittrust"]];
+    NSArray *certs = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:[g stringByAppendingPathComponent:@"certs"] error:nil]
+                      sortedArrayUsingSelector:@selector(compare:)];
+    if (!helper || !certs.count) return L(@"This build carries no Tools.", @"В этой сборке нет Tools.");
+    int st;
+    NSString *tool = @"/var/tmp/hexarium-ittrust", *cer = @"/var/tmp/hexarium-root.der";
+    progress(L(@"Preparing…", @"Готовлю…"));
+    st = agent_put(tool, helper, @"0755");
+    if (st != 0) return agent_error(st);
+    NSUInteger added = 0, i = 0;
+    for (NSString *c in certs) {
+        progress([NSString stringWithFormat:L(@"Root certificates: %lu of %lu", @"Корневые сертификаты: %lu из %lu"), (unsigned long)++i, (unsigned long)certs.count]);
+        NSData *d = [NSData dataWithContentsOfFile:[[g stringByAppendingPathComponent:@"certs"] stringByAppendingPathComponent:c]];
+        if (!d || agent_put(cer, d, @"0644") != 0) continue;
+        agent_spawn(@[ tool, @"add", cer ], &st);
+        if (st == 0) added++;
+        else if (st == -1000 || st == -1002) return agent_error(st);
+    }
+    agent_call(@"unlink", cer, nil, &st);
+    agent_call(@"unlink", tool, nil, &st);
+    progress(L(@"Time zone…", @"Часовой пояс…"));
+    NSString *tz = NSTimeZone.localTimeZone.name;
+    bool zone = false;
+    if ([tz rangeOfString:@".."].location == NSNotFound && tz.length) {
+        agent_spawn(@[ @"/bin/ln", @"-sf", [@"/usr/share/zoneinfo/" stringByAppendingString:tz], @"/var/db/timezone/localtime" ], &st);
+        zone = st == 0;
+    }
+    fprintf(stderr, "[tools] %lu of %lu root certificates, time zone %s: %s\n", (unsigned long)added, (unsigned long)certs.count, tz.UTF8String, zone ? "set" : "not set");
+    if (!added) return L(@"iOS 6 took none of the certificates.", @"iOS 6 не приняла ни одного сертификата.");
+    *ok = true;
+    [@"" writeToFile:tools_flag() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return [NSString stringWithFormat:L(@"%lu root certificates added%@. Restart SpringBoard to see the time zone.", @"Добавлено корневых сертификатов: %lu%@. Перезапусти SpringBoard, чтобы применился часовой пояс."),
+            (unsigned long)added, zone ? [NSString stringWithFormat:L(@", time zone %@", @", часовой пояс %@"), tz] : @""];
+}
+
 /* Started once iPhone 4 runs: the shared folder every few seconds, iOS 6's copies to this phone's pasteboard. */
 static void services_start(void)
 {
@@ -1073,6 +1118,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             [self openPhone];
             [self begin:resume ? [a arrayByAddingObject:@"-S"] : a];
             services_start();
+            [self offerTools];
             if (resume) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                 NSString *bad = state_load();
                 fprintf(stderr, "[state] %s\n", bad ? bad.UTF8String : "continued from the saved state");
@@ -1119,6 +1165,45 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             { -(m.gravity.x + m.userAcceleration.x) * G, -(m.gravity.y + m.userAcceleration.y) * G, -(m.gravity.z + m.userAcceleration.z) * G },
             { m.rotationRate.x, m.rotationRate.y, m.rotationRate.z } };
         if (qemu_ios_portable_motion(&s) == QEMU_IOS_UNSUPPORTED && fields != QEMU_IOS_MOTION_ACCEL) fields = QEMU_IOS_MOTION_ACCEL;
+    }];
+}
+
+- (void)installTools
+{
+    if (!agent_queue || qemu_ios_agent_status() != 1) {
+        [self say:L(@"iOS 6 isn't ready yet", @"iOS 6 ещё не готова") detail:L(@"Wait for the Home Screen.", @"Дождись рабочего стола.")];
+        return;
+    }
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Hexarium Tools" message:L(@"Starting…", @"Начинаю…") preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *top = self;
+    while (top.presentedViewController) top = top.presentedViewController;
+    [top presentViewController:a animated:YES completion:nil];
+    dispatch_async(agent_queue, ^{
+        bool ok;
+        NSString *msg = tools_install(^(NSString *s) { dispatch_async(dispatch_get_main_queue(), ^{ a.message = s; }); }, &ok);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            a.title = ok ? L(@"Tools installed", @"Tools установлены") : L(@"Not installed", @"Не установлено");
+            a.message = msg;
+            [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            if (ok) [a addAction:[UIAlertAction actionWithTitle:L(@"Restart SpringBoard", @"Перезапустить SpringBoard") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { [self respring]; }]];
+        });
+    });
+}
+/* Once per iPhone 4, when its agent first answers: offer the Tools. */
+- (void)offerTools
+{
+    __weak VC *me = self;
+    [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *x) {
+        if (!me.phone || tools_installed()) { [x invalidate]; return; }
+        if (qemu_ios_agent_status() != 1) return;
+        [x invalidate];
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:L(@"Install Hexarium Tools?", @"Установить Hexarium Tools?")
+            message:L(@"Current root certificates (so Cydia and websites work) and this iPhone's time zone.", @"Свежие корневые сертификаты (чтобы работали Cydia и сайты) и часовой пояс этого iPhone.") preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:L(@"Later", @"Позже") style:UIAlertActionStyleCancel handler:^(UIAlertAction *y) {
+            [@"" writeToFile:tools_flag() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }]];
+        [a addAction:[UIAlertAction actionWithTitle:L(@"Install", @"Установить") style:UIAlertActionStyleDefault handler:^(UIAlertAction *y) { [me installTools]; }]];
+        [me presentViewController:a animated:YES completion:nil];
     }];
 }
 
@@ -1242,6 +1327,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
                 if (t.length && qemu_ios_ui_ready()) qemu_ios_ui_paste(t.UTF8String);
             }],
             [self act:L(@"Install IPA or DEB", @"Установить IPA или DEB") symbol:@"square.and.arrow.down" run:^{ [Installer.shared pickFrom:me]; }],
+            [self act:@"Hexarium Tools" symbol:@"wrench.and.screwdriver" run:^{ [me installTools]; }],
             [self act:L(@"Shared folder", @"Общая папка") symbol:@"folder" run:^{ [me openShared]; }],
             [self act:L(@"Log", @"Журнал") symbol:@"doc.text" run:^{ [me showLog]; }],
             [self act:L(@"Settings", @"Настройки") symbol:@"gearshape" run:^{ [me openSettings]; }] ]] ]];
@@ -1345,7 +1431,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     return @[
         @[ @"Hexarium", @[ L(@"Version", @"Версия"), version(), @"" ], @[ L(@"Check for updates", @"Проверить обновления"), @"", @"checkUpdates" ],
            @[ L(@"Project on GitHub", @"Проект на GitHub"), @"", @"openRepo" ] ],
-        @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA or DEB", @"Установить IPA или DEB"), @"", @"install" ] ],
+        @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA or DEB", @"Установить IPA или DEB"), @"", @"install" ], @[ L(@"Install Hexarium Tools", @"Установить Hexarium Tools"), tools_installed() ? L(@"installed", @"установлены") : @"", @"tools" ] ],
         @[ @"iPhone 4", @[ L(@"iPhone frame", @"Рамка iPhone"), frame_on() ? L(@"On", @"Вкл") : L(@"Off", @"Выкл"), @"frame" ], @[ L(@"Sound", @"Звук"), snd_on() ? L(@"On", @"Вкл") : L(@"Off", @"Выкл"), @"sound" ], @[ L(@"Shared folder", @"Общая папка"), @"", @"shared" ], @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
         @[ L(@"Diagnostics", @"Диагностика"), @[ L(@"Log", @"Журнал"), @"", @"log" ], @[ L(@"Test the engine", @"Проверить движок"), @"", @"test" ] ],
     ];
@@ -1387,6 +1473,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     if ([a isEqual:@"log"]) [self.navigationController pushViewController:[LogController new] animated:YES];
     else if ([a isEqual:@"shared"]) [o performSelector:@selector(openShared)];
     else if ([a isEqual:@"install"]) [Installer.shared pickFrom:self];
+    else if ([a isEqual:@"tools"]) [self dismissViewControllerAnimated:YES completion:^{ [o performSelector:@selector(installTools)]; }];
     else if ([a isEqual:@"sound"]) {
         [NSUserDefaults.standardUserDefaults setBool:!snd_on() forKey:@"sound"];
         atomic_store(&snd_enabled, snd_on());
