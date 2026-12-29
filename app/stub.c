@@ -21,3 +21,6 @@ int qemu_ios_portable_motion(const QemuIosPortableMotion *m) { return 1; }
 uint64_t qemu_ios_audio_capture_start(void) { return 0; }
 int qemu_ios_audio_capture_read(uint64_t g, void *b, int c, double *s) { return 0; }
 void qemu_ios_audio_capture_stop(uint64_t g) {}
+int qemu_ios_state_save(int (*w)(void *, const void *, size_t), void *o, char *e, unsigned long n) { return -1; }
+int qemu_ios_state_load(long (*r)(void *, void *, size_t), void *o, char *e, unsigned long n) { return -1; }
+void qemu_ios_state_resume(bool a) {}

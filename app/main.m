@@ -710,6 +710,48 @@ static void sound_start(void)
     fprintf(stderr, "[sound] started\n");
 }
 
+/* ---------------------------------------------------------------- save state */
+
+/* Quick start: the whole running iPhone 4 to State/state.bin, taken back on the next start instead of a boot. */
+typedef int (*QemuIosStateWrite)(void *opaque, const void *buf, size_t len);
+typedef long (*QemuIosStateRead)(void *opaque, void *buf, size_t len);
+extern int qemu_ios_state_save(QemuIosStateWrite write, void *opaque, char *err, unsigned long errlen);
+extern int qemu_ios_state_load(QemuIosStateRead read, void *opaque, char *err, unsigned long errlen);
+extern void qemu_ios_state_resume(bool always);
+static NSString *state_path(void) { return [docs(@"State") stringByAppendingPathComponent:@"state.bin"]; }
+static int state_write(void *f, const void *b, size_t n) { return fwrite(b, 1, n, f) == n ? 0 : -EIO; }
+static long state_read(void *f, void *b, size_t n) { size_t r = fread(b, 1, n, f); return r ? (long)r : (ferror(f) ? -EIO : 0); }
+/* Blocking: call off the main thread. */
+static NSString *state_save(void)
+{
+    NSString *part = [state_path() stringByAppendingString:@".part"];
+    FILE *f = fopen(part.fileSystemRepresentation, "wb");
+    if (!f) return L(@"Can't write the file.", @"Не получается записать файл.");
+    char err[256] = "";
+    int r = qemu_ios_state_save(state_write, f, err, sizeof err);
+    if (fclose(f) != 0 && !r) r = -EIO;
+    if (r || rename(part.fileSystemRepresentation, state_path().fileSystemRepresentation)) {
+        unlink(part.fileSystemRepresentation);
+        qemu_ios_state_resume(false);
+        return [NSString stringWithFormat:@"%s (%d)", err, r];
+    }
+    return nil;
+}
+/* Runs once the machine (started with -S) exists. The file goes either way: the storage moves on from here. */
+static NSString *state_load(void)
+{
+    for (int i = 0; i < 600 && !qemu_ios_ui_ready(); i++) usleep(100000);
+    FILE *f = fopen(state_path().fileSystemRepresentation, "rb");
+    if (!f) return L(@"The saved state is gone.", @"Сохранённое состояние пропало.");
+    char err[256] = "";
+    int r = qemu_ios_state_load(state_read, f, err, sizeof err);
+    fclose(f);
+    unlink(state_path().fileSystemRepresentation);
+    if (r) return [NSString stringWithFormat:@"%s (%d)", err, r];
+    qemu_ios_state_resume(true);
+    return nil;
+}
+
 /* --------------------------------------------------------------- phone view */
 
 static bool frame_on(void)
@@ -1017,9 +1059,17 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
         NSArray *a = [Firmware arguments:&e];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!a) { self.start.enabled = YES; [self say:L(@"Could not prepare the storage", @"Не получилось подготовить память") detail:e.localizedDescription]; return; }
+            bool resume = [NSFileManager.defaultManager fileExistsAtPath:state_path()];
             [self openPhone];
-            [self begin:a];
+            [self begin:resume ? [a arrayByAddingObject:@"-S"] : a];
             services_start();
+            if (resume) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                NSString *bad = state_load();
+                fprintf(stderr, "[state] %s\n", bad ? bad.UTF8String : "continued from the saved state");
+                if (bad) dispatch_async(dispatch_get_main_queue(), ^{
+                    [self say:L(@"Couldn't continue", @"Не получилось продолжить") detail:[bad stringByAppendingString:L(@"\nReopen the app: iPhone 4 will boot as usual.", @"\nОткрой приложение заново: iPhone 4 загрузится как обычно.")]];
+                });
+            });
         });
     });
 }
@@ -1060,6 +1110,34 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             { m.rotationRate.x, m.rotationRate.y, m.rotationRate.z } };
         if (qemu_ios_portable_motion(&s) == QEMU_IOS_UNSUPPORTED && fields != QEMU_IOS_MOTION_ACCEL) fields = QEMU_IOS_MOTION_ACCEL;
     }];
+}
+
+- (void)turnOff
+{
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:L(@"Turn off iPhone 4", @"Выключить iPhone 4")
+        message:L(@"With a quick start, the next launch continues right where you are, without booting.", @"С быстрым запуском следующий запуск продолжит с этого же места, без загрузки.") preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Save and quit (quick start)", @"Сохранить и выйти (быстрый запуск)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        UIAlertController *w = [UIAlertController alertControllerWithTitle:L(@"Saving…", @"Сохраняю…") message:L(@"Keep the app open.", @"Не закрывай приложение.") preferredStyle:UIAlertControllerStyleAlert];
+        [self presentViewController:w animated:YES completion:nil];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *bad = state_save();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (bad) {
+                    w.title = L(@"Not saved", @"Не сохранилось");
+                    w.message = bad;
+                    [w addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                    return;
+                }
+                w.title = L(@"Saved", @"Сохранено");
+                w.message = L(@"Next time iPhone 4 continues from here.", @"В следующий раз iPhone 4 продолжит с этого места.");
+                [w addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *y) { exit(0); }]];
+            });
+        });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Hold power (iOS 6's own turn-off)", @"Удерживать питание (выключение в iOS 6)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { [self press:QEMU_IOS_BUTTON_POWER hold:4]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Cancel", @"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)screenshot
@@ -1126,7 +1204,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             [self act:L(@"Home", @"Домой") symbol:@"circle.circle" run:^{ [me press:QEMU_IOS_BUTTON_HOME hold:.12]; }],
             [self act:L(@"Screenshot", @"Снимок экрана") symbol:@"camera.viewfinder" run:^{ [me screenshot]; }],
             [self act:L(@"Power", @"Питание") symbol:@"power" run:^{ [me press:QEMU_IOS_BUTTON_POWER hold:.12]; }],
-            [self act:L(@"Hold power (turn off)", @"Удерживать питание (выключить)") symbol:@"power.circle" run:^{ [me press:QEMU_IOS_BUTTON_POWER hold:4]; }] ]],
+            [self act:L(@"Turn off…", @"Выключить…") symbol:@"power.circle" run:^{ [me turnOff]; }] ]],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
             [self act:L(@"Volume up", @"Громче") symbol:@"speaker.plus" run:^{ [me press:QEMU_IOS_BUTTON_VOLUME_UP hold:.12]; }],
             [self act:L(@"Volume down", @"Тише") symbol:@"speaker.minus" run:^{ [me press:QEMU_IOS_BUTTON_VOLUME_DOWN hold:.12]; }] ]],
