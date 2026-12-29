@@ -1,7 +1,7 @@
 name: Hexarium
 on:
   push:
-    paths-ignore: ['**.md', 'assets/banner.png', 'jit-test/**', '.github/workflows/jit-test.yml']
+    paths-ignore: ['**.md', 'assets/banner.png', 'jit-test/**', '.github/workflows/jit-test.yml', '.github/workflows/chestnut-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
