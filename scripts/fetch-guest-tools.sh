@@ -22,6 +22,6 @@ echo "ittrust from Chestnut v0.0.16 (https://github.com/blake-lucas/Chestnut/rel
 get https://curl.se/ca/cacert.pem "$T/cacert.pem"
 get https://curl.se/ca/cacert.pem.sha256 "$T/cacert.sha256"
 [ "$(shasum -a 256 "$T/cacert.pem" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$T/cacert.sha256")" ] || { echo "cacert.pem checksum mismatch"; exit 1; }
-(cd "$T" && awk '/BEGIN CERT/{n++; f=sprintf("c%03d.pem",n)} n{print > f} /END CERT/{close(f)}' cacert.pem)
+(cd "$T" && awk '/BEGIN CERT/{n++; f=sprintf("c%03d.pem",n); on=1} on{print > f} /END CERT/{close(f); on=0}' cacert.pem)
 for p in "$T"/c*.pem; do openssl x509 -in "$p" -outform der -out "$G/certs/$(basename "$p" .pem).der"; done
 echo "guest tools: ittrust $(wc -c < "$G/ittrust") bytes, $(ls "$G/certs" | wc -l | tr -d ' ') root certificates"
