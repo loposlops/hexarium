@@ -1122,6 +1122,16 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     }];
 }
 
+/* SpringBoard only, not the whole iOS 6: tweaks and new apps take effect, in a few seconds. */
+- (void)respring
+{
+    if (!agent_queue || qemu_ios_agent_status() != 1) {
+        [self say:L(@"iOS 6 isn't ready yet", @"iOS 6 ещё не готова") detail:L(@"Wait for the Home Screen.", @"Дождись рабочего стола.")];
+        return;
+    }
+    dispatch_async(agent_queue, ^{ int st; agent_spawn(@[ @"/bin/launchctl", @"stop", @"com.apple.SpringBoard" ], &st); });
+}
+
 - (void)turnOff
 {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:L(@"Turn off iPhone 4", @"Выключить iPhone 4")
@@ -1221,6 +1231,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             [self act:L(@"Home", @"Домой") symbol:@"circle.circle" run:^{ [me press:QEMU_IOS_BUTTON_HOME hold:.12]; }],
             [self act:L(@"Screenshot", @"Снимок экрана") symbol:@"camera.viewfinder" run:^{ [me screenshot]; }],
             [self act:L(@"Power", @"Питание") symbol:@"power" run:^{ [me press:QEMU_IOS_BUTTON_POWER hold:.12]; }],
+            [self act:L(@"Restart SpringBoard", @"Перезапустить SpringBoard") symbol:@"arrow.clockwise" run:^{ [me respring]; }],
             [self act:L(@"Turn off…", @"Выключить…") symbol:@"power.circle" run:^{ [me turnOff]; }] ]],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
             [self act:L(@"Volume up", @"Громче") symbol:@"speaker.plus" run:^{ [me press:QEMU_IOS_BUTTON_VOLUME_UP hold:.12]; }],
