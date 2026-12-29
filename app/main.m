@@ -642,6 +642,7 @@ extern void qemu_ios_audio_capture_stop(uint64_t generation);
 static int16_t snd_ring[SND_RING * 2];
 static _Atomic uint64_t snd_w, snd_r;
 static AVAudioEngine *snd_engine;
+static _Atomic bool snd_enabled = true;    /* the Settings switch, read by the render thread */
 static bool snd_on(void)
 {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -649,6 +650,7 @@ static bool snd_on(void)
 }
 static void sound_start(void)
 {
+    atomic_store(&snd_enabled, snd_on());
     if (snd_engine) return;
     AVAudioSession *s = AVAudioSession.sharedInstance;
     [s setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
@@ -660,7 +662,7 @@ static void sound_start(void)
         uint64_t r = atomic_load(&snd_r), w = atomic_load(&snd_w);
         if (!primed && w - r >= SND_PRIME) primed = true;
         for (AVAudioFrameCount i = 0; i < n; i++) {
-            if (primed && r < w && snd_on()) {
+            if (primed && r < w && atomic_load(&snd_enabled)) {
                 size_t k = (r % SND_RING) * 2;
                 L[i] = snd_ring[k] / 32768.f;
                 if (R) R[i] = snd_ring[k + 1] / 32768.f;
@@ -668,7 +670,7 @@ static void sound_start(void)
             } else {
                 L[i] = 0; if (R) R[i] = 0;
                 if (r >= w) primed = false;
-                else if (!snd_on()) r++;
+                else if (!atomic_load(&snd_enabled)) r++;
             }
         }
         atomic_store(&snd_r, r);
@@ -1280,6 +1282,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     else if ([a isEqual:@"install"]) [Installer.shared pickFrom:self];
     else if ([a isEqual:@"sound"]) {
         [NSUserDefaults.standardUserDefaults setBool:!snd_on() forKey:@"sound"];
+        atomic_store(&snd_enabled, snd_on());
         [t reloadData];
     }
     else if ([a isEqual:@"frame"]) {
