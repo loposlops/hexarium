@@ -46,6 +46,8 @@
 
 **Общая папка.** Файлы из «Файлы» → Hexarium → Shared появляются внутри iOS 6 в `/var/mobile/Media/Hexarium` (видно в iFile), и наоборот. Через неё тоже можно ставить `.ipa` с помощью iFile.
 
+**Cydia пишет «certificate is invalid».** В iOS 6 устаревшие корневые сертификаты. Откройте в Safari внутри iOS 6 `http://tlsroot.litten.ca` (Hanabi's Updated Root CA's) и установите «Signed iOS Bundle».
+
 **Если что-то не так.** Выключите режим энергосбережения: с ним эмулятор заметно тормозит. Если зависло или вылетело, откройте «Настройки» → «Журнал» и приложите его к [Issue](https://github.com/loposlops/hexarium/issues).
 
 ## Как это устроено

@@ -46,6 +46,8 @@ It is not a theme or a recreated interface. The app contains an emulated iPhone 
 
 **Shared folder.** Files in Files → Hexarium → Shared show up inside iOS 6 at `/var/mobile/Media/Hexarium` (visible in iFile), and the other way round. You can also put an `.ipa` there and install it with iFile.
 
+**Cydia says "certificate is invalid".** iOS 6 has outdated root certificates. In Safari inside iOS 6 open `http://tlsroot.litten.ca` (Hanabi's Updated Root CA's) and install the "Signed iOS Bundle".
+
 **If something goes wrong.** Turn off Low Power Mode: it slows the emulator down a lot. If it freezes or crashes, open Settings → Log and attach it to an [issue](https://github.com/loposlops/hexarium/issues).
 
 ## How it works
