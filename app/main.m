@@ -947,6 +947,22 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 @property (weak) VC *owner;
 @end
 
+/* Copies picked files into the shared folder; the sync takes them to iOS 6 within seconds. */
+@interface SharedIn : NSObject <UIDocumentPickerDelegate>
+@end
+@implementation SharedIn
++ (instancetype)shared { static SharedIn *s; if (!s) s = [SharedIn new]; return s; }
+- (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSURL *u in urls) {
+        NSString *dst = [docs(@"Shared") stringByAppendingPathComponent:u.lastPathComponent];
+        [fm removeItemAtPath:dst error:nil];
+        [fm moveItemAtURL:u toURL:[NSURL fileURLWithPath:dst] error:nil];
+    }
+}
+@end
+
 #include "prep.inc"
 
 /* ---------------------------------------------------------------------- main */
@@ -1409,11 +1425,38 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     });
 }
 
+/* The shared folder from inside the app, since under LiveContainer the Files app can't be pointed at it:
+ * files go in through a picker and come out through an export. */
 - (void)openShared
 {
-    [NSFileManager.defaultManager createDirectoryAtPath:docs(@"Shared") withIntermediateDirectories:YES attributes:nil error:nil];
-    [UIApplication.sharedApplication openURL:[NSURL URLWithString:[@"shareddocuments://" stringByAppendingString:[docs(@"Shared") stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet]]]
-                                     options:@{} completionHandler:nil];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:docs(@"Shared") withIntermediateDirectories:YES attributes:nil error:nil];
+    NSArray *names = [[fm contentsOfDirectoryAtPath:docs(@"Shared") error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT SELF BEGINSWITH '.'"]];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:L(@"Shared folder", @"Общая папка")
+        message:[NSString stringWithFormat:L(@"In iOS 6: /var/mobile/Media/Hexarium (iFile). Files here now: %lu.", @"В iOS 6: /var/mobile/Media/Hexarium (iFile). Файлов сейчас: %lu."), (unsigned long)names.count]
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Put files in", @"Положить файлы") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeItem ] asCopy:YES];
+        p.allowsMultipleSelection = YES;
+        p.delegate = SharedIn.shared;
+        [self presentViewController:p animated:YES completion:nil];
+    }]];
+    if (names.count)
+        [a addAction:[UIAlertAction actionWithTitle:L(@"Take files out", @"Забрать файлы") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            NSMutableArray *urls = [NSMutableArray array];
+            for (NSString *n in names) [urls addObject:[NSURL fileURLWithPath:[docs(@"Shared") stringByAppendingPathComponent:n]]];
+            UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForExportingURLs:urls asCopy:YES];
+            [self presentViewController:p animated:YES completion:nil];
+        }]];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Open in Files", @"Открыть в «Файлах»") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        [UIApplication.sharedApplication openURL:[NSURL URLWithString:[@"shareddocuments://" stringByAppendingString:[docs(@"Shared") stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet]]]
+                                         options:@{} completionHandler:nil];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:L(@"Cancel", @"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    UIViewController *top = self;
+    while (top.presentedViewController) top = top.presentedViewController;
+    [top presentViewController:a animated:YES completion:nil];
 }
 
 - (void)openSettings
