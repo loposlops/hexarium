@@ -8,16 +8,23 @@ permissions:
 concurrency:
   group: hexarium-${{ github.ref }}
   cancel-in-progress: false  # ANGLE takes about an hour, let it finish
-# macOS 26 (Apple chip): the default image now, so the one GitHub has the most of
+# Every job runs on an Intel Mac and an Apple-chip Mac at once: GitHub is short of both, and whichever gets a
+# machine first carries the build (the outputs are the same: arm64 iOS either way). "done" says whether one did.
 jobs:
   engine:
     needs: angle
-    runs-on: macos-26
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26]
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: angle, path: out/angle }
+        with: { pattern: angle-*, merge-multiple: true, path: out/angle }
       - id: cache
         uses: actions/cache@v4
         with:
@@ -32,12 +39,17 @@ jobs:
         run: bash build-engine.sh
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: engine, path: "out/engine" }
+        with: { name: "engine-${{ matrix.os }}", path: "out/engine" }
       - uses: actions/upload-artifact@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
-        with: { name: engine-logs, path: "logs" }
+        with: { name: "engine-logs-${{ matrix.os }}", path: "logs" }
   angle:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26]
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -51,10 +63,15 @@ jobs:
           command -v ninja || brew install ninja
           bash build-angle.sh 2>&1 | tee angle.log
       - uses: actions/upload-artifact@v4
-        with: { name: angle, path: "out/angle" }
+        with: { name: "angle-${{ matrix.os }}", path: "out/angle" }
   prep:
     # Chestnut's firmware preparation as a library, so the app prepares an IPSW without a computer
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26]
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -65,12 +82,17 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         run: bash scripts/build-prep.sh
       - uses: actions/upload-artifact@v4
-        with: { name: prep, path: out/prep }
+        with: { name: "prep-${{ matrix.os }}", path: out/prep }
 
   app:
     needs: [angle, engine, prep]
-    if: ${{ !cancelled() && needs.engine.result == 'success' && needs.prep.result == 'success' }}
-    runs-on: macos-26
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26]
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -81,16 +103,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          n=$(gh api --paginate "repos/${{ github.repository }}/actions/workflows/hexarium.yml/runs?per_page=100" \
-                -q '.workflow_runs[] | select(.id != ${{ github.run_id }} and .head_branch == "main" and .conclusion == "success") | .id' | wc -l)
+          # a run counts if it ended in success, or if its "done" job did (a Mac that never came leaves the run red)
+          R="repos/${{ github.repository }}/actions"
+          n=0
+          for r in $(gh api --paginate "$R/workflows/hexarium.yml/runs?per_page=100&status=completed" \
+                     -q '.workflow_runs[] | select(.id != ${{ github.run_id }} and .head_branch == "main") | "\(.id):\(.conclusion)"'); do
+            id=${r%%:*}; c=${r#*:}
+            if [ "$c" = success ] || [ "$(gh api "$R/runs/$id/jobs" -q '[.jobs[] | select(.name == "done" and .conclusion == "success")] | length')" = 1 ]; then n=$((n + 1)); fi
+          done
           echo "BUILD_NUMBER=$((n + 1))" >> "$GITHUB_ENV"; echo "build $((n + 1))"
       - uses: actions/download-artifact@v4
-        with: { name: engine, path: out/engine }
+        with: { pattern: engine-macos-*, merge-multiple: true, path: out/engine }
       - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with: { name: angle, path: out/angle }
+        with: { pattern: angle-*, merge-multiple: true, path: out/angle }
       - uses: actions/download-artifact@v4
-        with: { name: prep, path: out/prep }
+        with: { pattern: prep-*, merge-multiple: true, path: out/prep }
       - name: Hexarium Tools payload (Chestnut ittrust, root certificates)
         run: bash scripts/fetch-guest-tools.sh
       - run: bash build-app.sh
@@ -106,7 +133,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Hexarium
+          name: "Hexarium-${{ matrix.os }}"
           path: |
             out/app/Hexarium.ipa
             out/app/screen.png
+
+  done:
+    # the build: whichever Mac finished it first
+    needs: app
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { pattern: Hexarium-*, path: got }
+      - id: pick
+        run: |
+          f=$(ls got/*/Hexarium.ipa 2>/dev/null | head -1)
+          [ -n "$f" ] || { echo "neither Mac built the app"; exit 1; }
+          mkdir -p out; cp "$(dirname "$f")"/* out/; echo "from $f"
+      - uses: actions/upload-artifact@v4
+        with: { name: Hexarium, path: out }
