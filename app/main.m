@@ -8,6 +8,7 @@
 #import <CoreMotion/CoreMotion.h>
 #import <Photos/Photos.h>
 #import <AVFoundation/AVFoundation.h>
+#import <IOSurface/IOSurfaceRef.h>
 #include <stdatomic.h>
 #include <sys/sysctl.h>
 #include "qemu-ios-ui.h"
@@ -515,8 +516,12 @@ static void services_start(void)
 
 /* -------------------------------------------------------------------- screen */
 
-@interface ScreenView : UIView
+@interface ScreenView : UIView {
+@public
+    IOSurfaceRef _surf[3];
+}
 @property uint64_t serial;
+@property int sw, sh, cur;
 /* Fingers, by the id the guest knows them under. Moves wait for the next frame (one per frame is all the
  * guest can use); a press or release goes at once, with the moves of the other fingers. A release the
  * engine could not take is kept and sent again, so a finger can never stay down in iOS 6. */
@@ -617,17 +622,25 @@ static void services_start(void)
     uint64_t s = self.serial;
     if (!qemu_ios_ui_frame(&px, &w, &h, &s) || !px || w <= 0 || h <= 0) return;
     self.serial = s;
-    NSData *copy = [NSData dataWithBytes:px length:(size_t)w * h * 4];
-    CGDataProviderRef p = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGImageRef i = CGImageCreate(w, h, 8, 32, w * 4, cs, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, p, NULL, false, kCGRenderingIntentDefault);
+    /* Straight into one of three surfaces the compositor reads as they are: no image to build and upload. */
+    if (w != self.sw || h != self.sh) {
+        for (int k = 0; k < 3; k++) if (_surf[k]) CFRelease(_surf[k]);
+        for (int k = 0; k < 3; k++) _surf[k] = IOSurfaceCreate((__bridge CFDictionaryRef)@{ (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h),
+            (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') });
+        self.sw = w; self.sh = h;
+    }
+    IOSurfaceRef sf = _surf[self.cur = (self.cur + 1) % 3];
+    if (!sf) return;
+    IOSurfaceLock(sf, 0, NULL);
+    uint8_t *dst = IOSurfaceGetBaseAddress(sf);
+    size_t stride = IOSurfaceGetBytesPerRow(sf), row = (size_t)w * 4;
+    if (stride == row) memcpy(dst, px, row * h);
+    else for (int y = 0; y < h; y++) memcpy(dst + y * stride, (const uint8_t *)px + y * row, row);
+    IOSurfaceUnlock(sf, 0, NULL);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.layer.contents = (__bridge id)i;
+    self.layer.contents = (__bridge id)sf;
     [CATransaction commit];
-    CGImageRelease(i);
-    CGColorSpaceRelease(cs);
-    CGDataProviderRelease(p);
 }
 @end
 
@@ -1139,9 +1152,16 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 
 - (void)screenshot
 {
-    CGImageRef cg = (__bridge CGImageRef)self.screen.layer.contents;
-    if (!cg) return;
+    const void *px = NULL;
+    int w = 0, h = 0;
+    uint64_t s = 0;
+    if (!qemu_ios_ui_frame(&px, &w, &h, &s) || !px || w <= 0 || h <= 0) return;
+    NSData *copy = [NSData dataWithBytes:px length:(size_t)w * h * 4];
+    CGDataProviderRef p = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGImageRef cg = CGImageCreate(w, h, 8, 32, w * 4, cs, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, p, NULL, false, kCGRenderingIntentDefault);
     UIImage *img = [UIImage imageWithCGImage:cg];
+    CGImageRelease(cg); CGColorSpaceRelease(cs); CGDataProviderRelease(p);
     UIView *flash = [[UIView alloc] initWithFrame:self.screen.bounds];
     flash.backgroundColor = UIColor.whiteColor;
     [self.screen addSubview:flash];
@@ -1225,6 +1245,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 
     qemu_ios_ui_attach(NULL, NULL);
     self.link = [CADisplayLink displayLinkWithTarget:self.screen selector:@selector(tick)];
+    self.link.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);   /* iPhone 4's screen is 60 Hz: no use waking at 120 */
     [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self setNeedsStatusBarAppearanceUpdate];
     [self setNeedsUpdateOfHomeIndicatorAutoHidden];
