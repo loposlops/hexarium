@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <os/proc.h>
+#include <errno.h>
 #include <pthread.h>
 #include <zlib.h>
 #import <CoreMotion/CoreMotion.h>
@@ -713,11 +714,7 @@ static void sound_start(void)
 /* ---------------------------------------------------------------- save state */
 
 /* Quick start: the whole running iPhone 4 to State/state.bin, taken back on the next start instead of a boot. */
-typedef int (*QemuIosStateWrite)(void *opaque, const void *buf, size_t len);
-typedef long (*QemuIosStateRead)(void *opaque, void *buf, size_t len);
-extern int qemu_ios_state_save(QemuIosStateWrite write, void *opaque, char *err, unsigned long errlen);
-extern int qemu_ios_state_load(QemuIosStateRead read, void *opaque, char *err, unsigned long errlen);
-extern void qemu_ios_state_resume(bool always);
+/* qemu_ios_state_save, _load and _resume: qemu-ios-ui.h. */
 static NSString *state_path(void) { return [docs(@"State") stringByAppendingPathComponent:@"state.bin"]; }
 static int state_write(void *f, const void *b, size_t n) { return fwrite(b, 1, n, f) == n ? 0 : -EIO; }
 static long state_read(void *f, void *b, size_t n) { size_t r = fread(b, 1, n, f); return r ? (long)r : (ferror(f) ? -EIO : 0); }
