@@ -60,6 +60,23 @@ int hexarium_jit_prepare(size_t size)
     return 0;
 }
 
+/* The buffer passed between copies of this library: the app's own copy takes it at launch, and the copies that
+ * run a firmware preparation's boots (one after another, before the device starts) use the same one. */
+void hexarium_jit_buffer(void **rw, void **rx, size_t *size);
+void hexarium_jit_adopt(void *rw, void *rx, size_t size);
+void hexarium_jit_buffer(void **rw, void **rx, size_t *size)
+{
+    *rw = hex_rw;
+    *rx = hex_rx;
+    *size = hex_size;
+}
+void hexarium_jit_adopt(void *rw, void *rx, size_t size)
+{
+    hex_rw = rw;
+    hex_rx = rx;
+    hex_size = size;
+}
+
 static int alloc_code_gen_buffer_splitwx_vmremap(size_t size, Error **errp)
 {
     if (hex_rw) {
@@ -93,4 +110,4 @@ sub("meson.build",
 sub("contrib/macos-app/make-dylib-macos.sh",
     ("    -mmacosx-version-min=12.0\n", "    $HEX_CFLAGS\n"),
     ("-Wl,-undefined,dynamic_lookup)", "-Wl,-rpath,@loader_path)"),
-    ("_qemu_ios_main\n", "_qemu_ios_main\n_qemu_ios_set_foreground\n_hexarium_jit_prepare\n_qemu_ios_state_save\n_qemu_ios_state_load\n_qemu_ios_state_resume\n_qemu_ios_state_ram_bytes\n"))
+    ("_qemu_ios_main\n", "_qemu_ios_main\n_qemu_ios_set_foreground\n_hexarium_jit_prepare\n_qemu_ios_state_save\n_qemu_ios_state_load\n_qemu_ios_state_resume\n_qemu_ios_state_ram_bytes\n_hexarium_jit_buffer\n_hexarium_jit_adopt\n"))

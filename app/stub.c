@@ -24,3 +24,6 @@ void qemu_ios_audio_capture_stop(uint64_t g) {}
 int qemu_ios_state_save(int (*w)(void *, const void *, size_t), void *o, char *e, unsigned long n) { return -1; }
 int qemu_ios_state_load(long (*r)(void *, void *, size_t), void *o, char *e, unsigned long n) { return -1; }
 void qemu_ios_state_resume(bool a) {}
+const char *hexprep_catalog(void) { return "{\"format\":1,\"entries\":[]}"; }
+int hexprep_create(const char *a, const char *b, const char *c, const char *d, const char *e, const char *f, uintptr_t g, uintptr_t h, size_t i, bool j, const char *k, void (*l)(const char *, void *), void *m) { return 1; }
+void hexarium_jit_buffer(void **rw, void **rx, size_t *size) { *rw = *rx = 0; *size = 0; }

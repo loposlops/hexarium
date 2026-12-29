@@ -1,0 +1,13 @@
+[package]
+name = "hexprep"
+description = "Hexarium: Chestnut's firmware preparation as a library for the iPhone app"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+lighttouch-firmware = { path = "../lighttouch-firmware" }
+lighttouch-catalog = { path = "../lighttouch-catalog" }

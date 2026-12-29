@@ -52,9 +52,24 @@ jobs:
           bash build-angle.sh 2>&1 | tee angle.log
       - uses: actions/upload-artifact@v4
         with: { name: angle, path: "out/angle" }
+  prep:
+    # Chestnut's firmware preparation as a library, so the app prepares an IPSW without a computer
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: out/prep
+          key: prep-${{ hashFiles('prep/**', 'scripts/patch-chestnut.py', 'scripts/build-prep.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-prep.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: prep, path: out/prep }
+
   app:
-    needs: [angle, engine]
-    if: ${{ !cancelled() && needs.engine.result == 'success' }}
+    needs: [angle, engine, prep]
+    if: ${{ !cancelled() && needs.engine.result == 'success' && needs.prep.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 30
     permissions:
@@ -74,6 +89,8 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: angle, path: out/angle }
+      - uses: actions/download-artifact@v4
+        with: { name: prep, path: out/prep }
       - name: Hexarium Tools payload (Chestnut ittrust, root certificates)
         run: bash scripts/fetch-guest-tools.sh
       - run: bash build-app.sh

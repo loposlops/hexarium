@@ -947,12 +947,14 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 @property (weak) VC *owner;
 @end
 
+#include "prep.inc"
+
 /* ---------------------------------------------------------------------- main */
 
 @interface VC : UIViewController <UIDocumentPickerDelegate>
 @property UIStackView *home;
 @property UILabel *status, *detail;
-@property UIButton *start, *import;
+@property UIButton *start, *import, *prepare;
 @property UIView *phone;
 @property CMMotionManager *motion;
 @property ScreenView *screen;
@@ -1000,7 +1002,8 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     for (UILabel *l in @[ self.status, self.detail ]) { l.numberOfLines = 0; }
     self.start = [self button:L(@"Start iPhone 4", @"Запустить iPhone 4") filled:YES action:@selector(startPhone)];
     self.import = [self button:L(@"Choose firmware folder", @"Выбрать папку с прошивкой") filled:NO action:@selector(pick)];
-    self.home = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, title, self.status, self.detail, self.start, self.import ]];
+    self.prepare = [self button:L(@"Prepare firmware on this iPhone", @"Подготовить прошивку на этом iPhone") filled:NO action:@selector(openPrep)];
+    self.home = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, title, self.status, self.detail, self.start, self.import, self.prepare ]];
     self.home.axis = UILayoutConstraintAxisVertical;
     self.home.spacing = 12;
     self.home.alignment = UIStackViewAlignmentLeading;
@@ -1012,7 +1015,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
         [self.home.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],
         [self.home.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24],
         [self.home.centerYAnchor constraintEqualToAnchor:g.centerYAnchor] ]];
-    for (UIButton *b in @[ self.start, self.import ]) [b.widthAnchor constraintEqualToAnchor:self.home.widthAnchor].active = YES;
+    for (UIButton *b in @[ self.start, self.import, self.prepare ]) [b.widthAnchor constraintEqualToAnchor:self.home.widthAnchor].active = YES;
     NSNotificationCenter *n = NSNotificationCenter.defaultCenter;
     /* iOS kills an app that draws in the background, so this must happen before it gets there. */
     [n addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *x) { if (self.phone && qemu_ios_ui_ready()) qemu_ios_set_foreground(false); }];
@@ -1057,7 +1060,18 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     NSString *j = jit == JIT_ON ? L(@"JIT: on", @"JIT: включён") : jit == JIT_WAITING ? L(@"JIT: connecting…", @"JIT: подключаю…")
         : jit == JIT_FAILED ? [NSString stringWithFormat:L(@"JIT: failed at step %d", @"JIT: ошибка на шаге %d"), jit_step] : L(@"JIT: off. Start the app through StikDebug (on iOS 26+ with universal.js)", @"JIT: выключен. Запусти приложение через StikDebug (на iOS 26+ со скриптом universal.js)");
     [self say:fw ? L(@"Firmware found", @"Прошивка на месте") : L(@"No firmware yet", @"Прошивки пока нет")
-       detail:[j stringByAppendingString:fw ? @"" : L(@"\nIt is the folder with kboot.bin and nand, prepared on a computer.", @"\nЭто папка с файлом kboot.bin и папкой nand, её готовят на компьютере.")]];
+       detail:[j stringByAppendingString:fw ? @"" : L(@"\nPrepare it here, or choose the folder with kboot.bin and nand that Chestnut made on a computer.", @"\nПодготовь её здесь или выбери папку с kboot.bin и nand, которую Chestnut сделал на компьютере.")]];
+}
+
+- (void)openPrep
+{
+    if (![self ready]) return;
+    PrepController *p = [PrepController new];
+    __weak VC *me = self;
+    p.done = ^{ [me refresh]; };
+    UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:p];
+    n.modalInPresentation = YES;
+    [self presentViewController:n animated:YES completion:nil];
 }
 
 - (void)showLog
