@@ -1,0 +1,18 @@
+name: Chestnut probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Chestnut releases and what their Android app carries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/blake-lucas/Chestnut/releases -q '.[0:5][]|.tag_name+" | "+([.assets[]|.name+" "+(.size|tostring)]|join(", "))'
+          url=$(gh api repos/blake-lucas/Chestnut/releases -q '[.[].assets[]|select(.name|endswith(".apk"))][0].browser_download_url')
+          echo "APK: $url"
+          [ -n "$url" ] || exit 0
+          curl -fsSL -o c.apk "$url"
+          unzip -l c.apk | grep -iE 'itpack|it_seal|guest|firmwarekit|helpers|\.so$' | head -60
