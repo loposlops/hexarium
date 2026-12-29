@@ -1436,8 +1436,8 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
         message:[NSString stringWithFormat:L(@"In iOS 6: /var/mobile/Media/Hexarium (iFile). Files here now: %lu.", @"В iOS 6: /var/mobile/Media/Hexarium (iFile). Файлов сейчас: %lu."), (unsigned long)names.count]
         preferredStyle:UIAlertControllerStyleActionSheet];
     [a addAction:[UIAlertAction actionWithTitle:L(@"Put files in", @"Положить файлы") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-        UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeItem ] asCopy:YES];
-        p.allowsMultipleSelection = YES;
+        UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeItem, UTTypeFolder ] asCopy:YES];
+        p.allowsMultipleSelection = YES;     /* folders too: they go over whole, subfolders included */
         p.delegate = SharedIn.shared;
         [self presentViewController:p animated:YES completion:nil];
     }]];
