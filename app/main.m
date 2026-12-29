@@ -6,6 +6,8 @@
 #include <zlib.h>
 #import <CoreMotion/CoreMotion.h>
 #import <Photos/Photos.h>
+#import <AVFoundation/AVFoundation.h>
+#include <stdatomic.h>
 #include <sys/sysctl.h>
 #include "qemu-ios-ui.h"
 
@@ -628,6 +630,84 @@ static void services_start(void)
 }
 @end
 
+/* -------------------------------------------------------------------- sound */
+
+/* iOS 6's sound: the engine's mixer, 44.1 kHz stereo 16-bit, read here and played through a ring of 2 s. */
+extern uint64_t qemu_ios_audio_capture_start(void);
+extern int qemu_ios_audio_capture_read(uint64_t generation, void *buffer, int capacity, double *seconds);
+extern void qemu_ios_audio_capture_stop(uint64_t generation);
+#define SND_RING 88200
+#define SND_PRIME 2646      /* 60 ms before playing starts again */
+#define SND_MAX 11025       /* 250 ms queued at most: later packets are dropped, so the sound never lags */
+static int16_t snd_ring[SND_RING * 2];
+static _Atomic uint64_t snd_w, snd_r;
+static AVAudioEngine *snd_engine;
+static bool snd_on(void)
+{
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    return [d objectForKey:@"sound"] ? [d boolForKey:@"sound"] : true;
+}
+static void sound_start(void)
+{
+    if (snd_engine) return;
+    AVAudioSession *s = AVAudioSession.sharedInstance;
+    [s setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+    [s setActive:YES error:nil];
+    AVAudioFormat *f = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:2];
+    __block bool primed = false;
+    AVAudioSourceNode *src = [[AVAudioSourceNode alloc] initWithFormat:f renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *ts, AVAudioFrameCount n, AudioBufferList *out) {
+        float *L = out->mBuffers[0].mData, *R = out->mNumberBuffers > 1 ? out->mBuffers[1].mData : NULL;
+        uint64_t r = atomic_load(&snd_r), w = atomic_load(&snd_w);
+        if (!primed && w - r >= SND_PRIME) primed = true;
+        for (AVAudioFrameCount i = 0; i < n; i++) {
+            if (primed && r < w && snd_on()) {
+                size_t k = (r % SND_RING) * 2;
+                L[i] = snd_ring[k] / 32768.f;
+                if (R) R[i] = snd_ring[k + 1] / 32768.f;
+                r++;
+            } else {
+                L[i] = 0; if (R) R[i] = 0;
+                if (r >= w) primed = false;
+                else if (!snd_on()) r++;
+            }
+        }
+        atomic_store(&snd_r, r);
+        return noErr;
+    }];
+    snd_engine = [AVAudioEngine new];
+    [snd_engine attachNode:src];
+    [snd_engine connect:src to:snd_engine.mainMixerNode format:f];
+    NSError *e = nil;
+    if (![snd_engine startAndReturnError:&e]) fprintf(stderr, "[sound] no output: %s\n", e.localizedDescription.UTF8String);
+    [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *x) {
+        if ([x.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) {
+            [AVAudioSession.sharedInstance setActive:YES error:nil];
+            [snd_engine startAndReturnError:nil];
+        }
+    }];
+    [NSThread detachNewThreadWithBlock:^{
+        static int16_t buf[8192];
+        uint64_t g = 0;
+        for (;;) {
+            if (!qemu_ios_ui_ready()) { usleep(200000); continue; }
+            if (!g && !(g = qemu_ios_audio_capture_start())) { usleep(200000); continue; }
+            double sec = 0;
+            int bytes = qemu_ios_audio_capture_read(g, buf, sizeof buf, &sec);
+            if (bytes < 0) { qemu_ios_audio_capture_stop(g); g = 0; continue; }
+            if (bytes == 0) { usleep(5000); continue; }
+            uint64_t w = atomic_load(&snd_w), r = atomic_load(&snd_r), frames = (uint64_t)bytes / 4;
+            if (w - r + frames > SND_MAX) continue;
+            for (uint64_t i = 0; i < frames; i++) {
+                size_t k = ((w + i) % SND_RING) * 2;
+                snd_ring[k] = buf[i * 2];
+                snd_ring[k + 1] = buf[i * 2 + 1];
+            }
+            atomic_store(&snd_w, w + frames);
+        }
+    }];
+    fprintf(stderr, "[sound] started\n");
+}
+
 /* --------------------------------------------------------------- phone view */
 
 static bool frame_on(void)
@@ -1026,6 +1106,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     [self.view addSubview:self.phone];
     self.screen = pv.screen;
     [self startMotion];
+    sound_start();
 
     UIButton *fab = [UIButton buttonWithType:UIButtonTypeSystem];
     fab.frame = CGRectMake(0, 0, 60, 60);
@@ -1156,7 +1237,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
         @[ @"Hexarium", @[ L(@"Version", @"Версия"), version(), @"" ], @[ L(@"Check for updates", @"Проверить обновления"), @"", @"checkUpdates" ],
            @[ L(@"Project on GitHub", @"Проект на GitHub"), @"", @"openRepo" ] ],
         @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA or DEB", @"Установить IPA или DEB"), @"", @"install" ] ],
-        @[ @"iPhone 4", @[ L(@"iPhone frame", @"Рамка iPhone"), frame_on() ? L(@"On", @"Вкл") : L(@"Off", @"Выкл"), @"frame" ], @[ L(@"Shared folder", @"Общая папка"), @"", @"shared" ], @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
+        @[ @"iPhone 4", @[ L(@"iPhone frame", @"Рамка iPhone"), frame_on() ? L(@"On", @"Вкл") : L(@"Off", @"Выкл"), @"frame" ], @[ L(@"Sound", @"Звук"), snd_on() ? L(@"On", @"Вкл") : L(@"Off", @"Выкл"), @"sound" ], @[ L(@"Shared folder", @"Общая папка"), @"", @"shared" ], @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
         @[ L(@"Diagnostics", @"Диагностика"), @[ L(@"Log", @"Журнал"), @"", @"log" ], @[ L(@"Test the engine", @"Проверить движок"), @"", @"test" ] ],
     ];
 }
@@ -1197,6 +1278,10 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     if ([a isEqual:@"log"]) [self.navigationController pushViewController:[LogController new] animated:YES];
     else if ([a isEqual:@"shared"]) [o performSelector:@selector(openShared)];
     else if ([a isEqual:@"install"]) [Installer.shared pickFrom:self];
+    else if ([a isEqual:@"sound"]) {
+        [NSUserDefaults.standardUserDefaults setBool:!snd_on() forKey:@"sound"];
+        [t reloadData];
+    }
     else if ([a isEqual:@"frame"]) {
         [NSUserDefaults.standardUserDefaults setBool:!frame_on() forKey:@"frame"];
         [NSNotificationCenter.defaultCenter postNotificationName:@"HexFrame" object:nil];

@@ -93,4 +93,4 @@ sub("meson.build",
 sub("contrib/macos-app/make-dylib-macos.sh",
     ("    -mmacosx-version-min=12.0\n", "    $HEX_CFLAGS\n"),
     ("-Wl,-undefined,dynamic_lookup)", "-Wl,-rpath,@loader_path)"),
-    ("_qemu_ios_main\n", "_qemu_ios_main\n_qemu_ios_set_foreground\n_hexarium_jit_prepare\n"))
+    ("_qemu_ios_main\n", "_qemu_ios_main\n_qemu_ios_set_foreground\n_hexarium_jit_prepare\n_qemu_ios_state_save\n_qemu_ios_state_load\n_qemu_ios_state_resume\n_qemu_ios_state_ram_bytes\n"))
