@@ -16,3 +16,4 @@ int qemu_ios_agent_status(void) { return 0; }
 void qemu_ios_ui_paste(const char *t) {}
 char *qemu_ios_ui_guest_pasteboard(uint64_t *s) { return 0; }
 int qemu_ios_portable_touch(uint64_t id, uint64_t ts, const QemuIosPortableContact *c, size_t n) { return 1; }
+int qemu_ios_portable_motion(const QemuIosPortableMotion *m) { return 1; }

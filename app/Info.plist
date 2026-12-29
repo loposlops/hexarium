@@ -16,6 +16,8 @@
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>UILaunchScreen</key><dict/>
+<key>NSPhotoLibraryAddUsageDescription</key><string>Hexarium saves screenshots of iPhone 4 to Photos.</string>
+<key>NSMotionUsageDescription</key><string>Tilting your iPhone tilts iPhone 4 too, for games and landscape mode.</string>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Icon60</string></array></dict></dict>
 </dict></plist>

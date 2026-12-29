@@ -4,6 +4,8 @@
 #include <os/proc.h>
 #include <pthread.h>
 #include <zlib.h>
+#import <CoreMotion/CoreMotion.h>
+#import <Photos/Photos.h>
 #include <sys/sysctl.h>
 #include "qemu-ios-ui.h"
 
@@ -121,6 +123,7 @@ static int jit_step;
     NSMutableArray *a = [@[ @"-M", m, @"-display", @"none", @"-no-shutdown", @"-audio", @"driver=none", @"-monitor", @"none",
                             @"-serial", [@"file:" stringByAppendingString:docs(@"serial.log")] ] mutableCopy];
     [a addObjectsFromArray:sim];
+    [a addObjectsFromArray:@[ @"-global", @"ios-baseband.carrier=Hexarium" ]];
     /* Optional extra engine arguments, one per line. */
     NSString *extra = [NSString stringWithContentsOfFile:docs(@"args.txt") encoding:NSUTF8StringEncoding error:nil];
     for (NSString *l in [extra componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) if (l.length) [a addObject:l];
@@ -625,6 +628,104 @@ static void services_start(void)
 }
 @end
 
+/* --------------------------------------------------------------- phone view */
+
+static bool frame_on(void)
+{
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    return [d objectForKey:@"frame"] ? [d boolForKey:@"frame"] : true;
+}
+
+/* The phone's whole display: iPhone 4's screen and, with the frame on, the black glass above and below it
+ * (camera, speaker, the Home button). The sides have no frame: the screen keeps the full width. */
+@interface PhoneView : UIView
+@property ScreenView *screen;
+@property UIButton *homeButton;
+@property CGRect speaker, camera;
+@end
+@implementation PhoneView
+- (instancetype)initWithFrame:(CGRect)f
+{
+    if ((self = [super initWithFrame:f])) {
+        self.backgroundColor = UIColor.blackColor;
+        self.contentMode = UIViewContentModeRedraw;
+        self.screen = [ScreenView new];
+        self.screen.backgroundColor = UIColor.blackColor;
+        [self addSubview:self.screen];
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.accessibilityLabel = L(@"Home", @"Домой");
+        b.layer.borderColor = [UIColor colorWithWhite:.32 alpha:1].CGColor;
+        b.layer.borderWidth = 1.5;
+        b.backgroundColor = [UIColor colorWithWhite:.06 alpha:1];
+        UIView *sq = [UIView new];
+        sq.userInteractionEnabled = NO;
+        sq.layer.borderColor = [UIColor colorWithWhite:.75 alpha:.8].CGColor;
+        sq.layer.borderWidth = 1.5;
+        sq.tag = 7;
+        [b addSubview:sq];
+        [b addTarget:self action:@selector(homeDown) forControlEvents:UIControlEventTouchDown];
+        [b addTarget:self action:@selector(homeUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        self.homeButton = b;
+        [self addSubview:b];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(setNeedsLayout) name:@"HexFrame" object:nil];
+    }
+    return self;
+}
+- (void)homeDown
+{
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    self.homeButton.backgroundColor = [UIColor colorWithWhite:.16 alpha:1];
+    if (qemu_ios_ui_ready()) qemu_ios_ui_button(QEMU_IOS_BUTTON_HOME, true);
+}
+- (void)homeUp
+{
+    self.homeButton.backgroundColor = [UIColor colorWithWhite:.06 alpha:1];
+    if (qemu_ios_ui_ready()) qemu_ios_ui_button(QEMU_IOS_BUTTON_HOME, false);
+}
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    bool on = frame_on();
+    self.homeButton.hidden = !on;
+    if (on) {
+        /* The full width; glass above and below gets what height is left, at most iPhone 4's own proportions. */
+        CGFloat w = b.size.width, bezel = MIN(.4 * w, (b.size.height - 1.5 * w) / 2);
+        if (bezel < .2 * w) { w = b.size.height / 1.9; bezel = .2 * w; }
+        CGFloat x = (b.size.width - w) / 2, y = (b.size.height - 1.5 * w) / 2;
+        self.screen.frame = CGRectMake(x, y, w, 1.5 * w);
+        CGFloat top = y - bezel / 2 + MAX(0, self.safeAreaInsets.top - bezel / 2) / 2;
+        self.speaker = CGRectMake(b.size.width / 2 - .09 * w, top - .0075 * w, .18 * w, .015 * w);
+        self.camera = CGRectMake(b.size.width / 2 - .19 * w - .0125 * w, top - .0125 * w, .025 * w, .025 * w);
+        CGFloat d = MIN(.19 * w, bezel * .72);
+        self.homeButton.frame = CGRectMake(b.size.width / 2 - d / 2, CGRectGetMaxY(self.screen.frame) + bezel / 2 - d / 2, d, d);
+        self.homeButton.layer.cornerRadius = d / 2;
+        UIView *sq = [self.homeButton viewWithTag:7];
+        sq.frame = CGRectMake(d * .33, d * .33, d * .34, d * .34);
+        sq.layer.cornerRadius = d * .08;
+    } else {
+        CGRect s = UIEdgeInsetsInsetRect(b, self.safeAreaInsets);
+        CGFloat w = MIN(s.size.width, s.size.height / 1.5);
+        self.screen.frame = CGRectMake(CGRectGetMidX(s) - w / 2, CGRectGetMidY(s) - .75 * w, w, 1.5 * w);
+    }
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)r
+{
+    if (!frame_on()) return;
+    [[UIColor colorWithRed:.05 green:.05 blue:.055 alpha:1] setFill];
+    UIRectFill(self.bounds);
+    [[UIColor colorWithWhite:.2 alpha:1] setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:self.speaker cornerRadius:self.speaker.size.height / 2] fill];
+    [[UIColor colorWithRed:.1 green:.11 blue:.14 alpha:1] setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:self.camera] fill];
+    [[UIColor colorWithWhite:.28 alpha:1] setStroke];
+    UIBezierPath *c = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.camera, -1, -1)];
+    c.lineWidth = 1;
+    [c stroke];
+}
+@end
+
 /* ---------------------------------------------------------------------- logs */
 
 @interface LogController : UIViewController
@@ -674,6 +775,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 @property UILabel *status, *detail;
 @property UIButton *start, *import;
 @property UIView *phone;
+@property CMMotionManager *motion;
 @property ScreenView *screen;
 @property CADisplayLink *link;
 @end
@@ -854,6 +956,50 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 }
 
 /* The floating button, like AssistiveTouch: drag it anywhere, tap it for the panel. */
+/* Tilt: the phone's own motion, as iOS 6 expects it: gravity's reaction (upright is +y) in m/s^2 and rotation in
+ * rad/s, both in portrait axes. iOS 6 turns its screen by it, which is the landscape mode. */
+- (void)startMotion
+{
+    self.motion = [CMMotionManager new];
+    if (!self.motion.deviceMotionAvailable) return;
+    self.motion.deviceMotionUpdateInterval = 1.0 / 60;
+    NSOperationQueue *q = [NSOperationQueue new];
+    q.maxConcurrentOperationCount = 1;
+    __block uint32_t fields = QEMU_IOS_MOTION_ACCEL | QEMU_IOS_MOTION_GYRO;
+    __block uint64_t last = 0;
+    [self.motion startDeviceMotionUpdatesToQueue:q withHandler:^(CMDeviceMotion *m, NSError *e) {
+        if (!m || !qemu_ios_ui_ready()) return;
+        const double G = 9.80665;
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now <= last) now = last + 1;
+        last = now;
+        QemuIosPortableMotion s = { sizeof(s), 1, now, fields, 0,
+            { -(m.gravity.x + m.userAcceleration.x) * G, -(m.gravity.y + m.userAcceleration.y) * G, -(m.gravity.z + m.userAcceleration.z) * G },
+            { m.rotationRate.x, m.rotationRate.y, m.rotationRate.z } };
+        if (qemu_ios_portable_motion(&s) == QEMU_IOS_UNSUPPORTED && fields != QEMU_IOS_MOTION_ACCEL) fields = QEMU_IOS_MOTION_ACCEL;
+    }];
+}
+
+- (void)screenshot
+{
+    CGImageRef cg = (__bridge CGImageRef)self.screen.layer.contents;
+    if (!cg) return;
+    UIImage *img = [UIImage imageWithCGImage:cg];
+    UIView *flash = [[UIView alloc] initWithFrame:self.screen.bounds];
+    flash.backgroundColor = UIColor.whiteColor;
+    [self.screen addSubview:flash];
+    [UIView animateWithDuration:.35 animations:^{ flash.alpha = 0; } completion:^(BOOL d) { [flash removeFromSuperview]; }];
+    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus st) {
+        if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self say:L(@"No access to Photos", @"Нет доступа к «Фото»") detail:L(@"Allow Hexarium to add photos in Settings.", @"Разреши Hexarium добавлять фото в Настройках.")];
+            });
+            return;
+        }
+        [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{ [PHAssetChangeRequest creationRequestForAssetFromImage:img]; } completionHandler:nil];
+    }];
+}
+
 - (void)drag:(UIPanGestureRecognizer *)g
 {
     UIView *v = g.view, *p = v.superview;
@@ -874,25 +1020,12 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
 {
     [self.navigationController setNavigationBarHidden:YES animated:NO];
     self.home.hidden = YES;
-    self.phone = [[UIView alloc] initWithFrame:self.view.bounds];
-    self.phone.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.phone.backgroundColor = UIColor.blackColor;
+    PhoneView *pv = [[PhoneView alloc] initWithFrame:self.view.bounds];
+    pv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.phone = pv;
     [self.view addSubview:self.phone];
-    self.screen = [ScreenView new];
-    self.screen.backgroundColor = UIColor.blackColor;
-    self.screen.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.phone addSubview:self.screen];
-    /* As large as fits, 2:3 like the iPhone 4's 640x960, in the middle of the safe area. */
-    UILayoutGuide *g = self.phone.safeAreaLayoutGuide;
-    NSLayoutConstraint *w = [self.screen.widthAnchor constraintEqualToAnchor:g.widthAnchor];
-    NSLayoutConstraint *h = [self.screen.heightAnchor constraintEqualToAnchor:g.heightAnchor];
-    w.priority = h.priority = UILayoutPriorityDefaultHigh;
-    [NSLayoutConstraint activateConstraints:@[
-        w, h, [self.screen.widthAnchor constraintLessThanOrEqualToAnchor:g.widthAnchor],
-        [self.screen.heightAnchor constraintLessThanOrEqualToAnchor:g.heightAnchor],
-        [self.screen.heightAnchor constraintEqualToAnchor:self.screen.widthAnchor multiplier:1.5],
-        [self.screen.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
-        [self.screen.centerYAnchor constraintEqualToAnchor:g.centerYAnchor] ]];
+    self.screen = pv.screen;
+    [self startMotion];
 
     UIButton *fab = [UIButton buttonWithType:UIButtonTypeSystem];
     fab.frame = CGRectMake(0, 0, 60, 60);
@@ -908,6 +1041,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     fab.menu = [UIMenu menuWithTitle:@"iPhone 4" children:@[
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
             [self act:L(@"Home", @"Домой") symbol:@"circle.circle" run:^{ [me press:QEMU_IOS_BUTTON_HOME hold:.12]; }],
+            [self act:L(@"Screenshot", @"Снимок экрана") symbol:@"camera.viewfinder" run:^{ [me screenshot]; }],
             [self act:L(@"Power", @"Питание") symbol:@"power" run:^{ [me press:QEMU_IOS_BUTTON_POWER hold:.12]; }],
             [self act:L(@"Hold power (turn off)", @"Удерживать питание (выключить)") symbol:@"power.circle" run:^{ [me press:QEMU_IOS_BUTTON_POWER hold:4]; }] ]],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
@@ -923,6 +1057,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
             [self act:L(@"Log", @"Журнал") symbol:@"doc.text" run:^{ [me showLog]; }],
             [self act:L(@"Settings", @"Настройки") symbol:@"gearshape" run:^{ [me openSettings]; }] ]] ]];
     fab.showsMenuAsPrimaryAction = YES;
+    fab.transform = frame_on() ? CGAffineTransformMakeScale(.8, .8) : CGAffineTransformIdentity;
     [fab addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
     [self.phone addSubview:fab];
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1021,7 +1156,7 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
         @[ @"Hexarium", @[ L(@"Version", @"Версия"), version(), @"" ], @[ L(@"Check for updates", @"Проверить обновления"), @"", @"checkUpdates" ],
            @[ L(@"Project on GitHub", @"Проект на GitHub"), @"", @"openRepo" ] ],
         @[ L(@"Apps", @"Приложения"), @[ L(@"Install IPA or DEB", @"Установить IPA или DEB"), @"", @"install" ] ],
-        @[ @"iPhone 4", @[ L(@"Shared folder", @"Общая папка"), @"", @"shared" ], @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
+        @[ @"iPhone 4", @[ L(@"iPhone frame", @"Рамка iPhone"), frame_on() ? L(@"On", @"Вкл") : L(@"Off", @"Выкл"), @"frame" ], @[ L(@"Shared folder", @"Общая папка"), @"", @"shared" ], @[ L(@"Erase this iPhone 4", @"Стереть этот iPhone 4"), @"", @"erase" ] ],
         @[ L(@"Diagnostics", @"Диагностика"), @[ L(@"Log", @"Журнал"), @"", @"log" ], @[ L(@"Test the engine", @"Проверить движок"), @"", @"test" ] ],
     ];
 }
@@ -1062,6 +1197,11 @@ static NSString *const repo = @"https://github.com/loposlops/hexarium";
     if ([a isEqual:@"log"]) [self.navigationController pushViewController:[LogController new] animated:YES];
     else if ([a isEqual:@"shared"]) [o performSelector:@selector(openShared)];
     else if ([a isEqual:@"install"]) [Installer.shared pickFrom:self];
+    else if ([a isEqual:@"frame"]) {
+        [NSUserDefaults.standardUserDefaults setBool:!frame_on() forKey:@"frame"];
+        [NSNotificationCenter.defaultCenter postNotificationName:@"HexFrame" object:nil];
+        [t reloadData];
+    }
     else if ([a isEqual:@"openRepo"]) [UIApplication.sharedApplication openURL:[NSURL URLWithString:repo] options:@{} completionHandler:nil];
     else if ([a isEqual:@"checkUpdates"]) [self checkUpdates:[t cellForRowAtIndexPath:ip]];
     else if ([a isEqual:@"erase"]) [self dismissViewControllerAnimated:YES completion:^{ [o performSelector:@selector(eraseState)]; }];
