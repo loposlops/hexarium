@@ -8,11 +8,11 @@ permissions:
 concurrency:
   group: hexarium-${{ github.ref }}
   cancel-in-progress: false  # ANGLE takes about an hour, let it finish
-# Apple-chip Macs; Intel runners stopped being handed out (Dec 2026)
+# macOS 26 (Apple chip): the default image now, so the one GitHub has the most of
 jobs:
   engine:
     needs: angle
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,7 @@ jobs:
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { name: engine-logs, path: "logs" }
   angle:
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
   app:
     needs: [angle, engine]
     if: ${{ !cancelled() && needs.engine.result == 'success' }}
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 30
     permissions:
       contents: read
